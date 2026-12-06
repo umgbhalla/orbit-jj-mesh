@@ -1,0 +1,46 @@
+# Fork side of the orbit sync (see umgbhalla/orbit .github/workflows/jj-mesh-sync.yml).
+#
+#   push to main ──▶ tell orbit to pull this fork
+#   schedule     ──▶ merge upstream baptiste0928/jj-mesh main, push, which then reaches orbit
+#
+# Needs secret ORBIT_SYNC_TOKEN (same PAT as orbit). Runs only on the fork, never upstream.
+
+name: orbit-sync
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "15 */6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: orbit-sync
+  cancel-in-progress: false
+
+jobs:
+  upstream:
+    if: github.repository == 'umgbhalla/orbit-jj-mesh' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.ORBIT_SYNC_TOKEN }}
+      - name: merge upstream
+        run: |
+          git config user.name "orbit-sync"
+          git config user.email "orbit-sync@users.noreply.github.com"
+          git fetch https://github.com/baptiste0928/jj-mesh.git main
+          before=$(git rev-parse HEAD)
+          git merge --no-edit FETCH_HEAD
+          if [ "$(git rev-parse HEAD)" != "$before" ]; then git push origin HEAD:main; fi
+
+  notify-orbit:
+    if: github.repository == 'umgbhalla/orbit-jj-mesh' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: dispatch
+        env:
+          GH_TOKEN: ${{ secrets.ORBIT_SYNC_TOKEN }}
+        run: gh api repos/umgbhalla/orbit/dispatches -f event_type=fork-updated
