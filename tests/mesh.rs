@@ -39,6 +39,42 @@ async fn membership_gossips_transitively() {
     .await;
 }
 
+/// Scripts identify a machine and its peers from the CLI alone: `peer id`
+/// prints the id the peers list the machine under, and `status --json`
+/// carries the same ids with the names, the connections and the daemon
+/// build.
+#[tokio::test]
+async fn cli_identifies_the_machine_and_its_peers() {
+    let mesh = TestMesh::new();
+    let (a, b) = mesh.connected_pair().await;
+    let id_a = mesh.cli(&a, &["peer", "id"]).await;
+    let id_b = mesh.cli(&b, &["peer", "id"]).await;
+    assert_eq!(id_a.trim(), a.status().await.endpoint.to_string());
+
+    let out = mesh.cli(&a, &["status", "--json"]).await;
+    let status: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(status["name"], "machine-a");
+    assert_eq!(status["endpoint"], id_a.trim());
+    assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
+    // The CLI and the in-process daemon are one build.
+    let version = mesh.cli(&a, &["--version"]).await;
+    let build = status["build"].as_str().unwrap();
+    assert!(version.trim().ends_with(&format!("({build})")), "{version}");
+
+    let peers = status["peers"].as_array().unwrap();
+    assert_eq!(peers.len(), 1, "{out}");
+    assert_eq!(peers[0]["name"], "machine-b");
+    assert_eq!(peers[0]["endpoint"], id_b.trim());
+    assert!(peers[0]["connection"]["Connected"].is_object(), "{out}");
+
+    // `peer list` shows the same peers, as a table or as JSON.
+    let list = mesh.cli(&a, &["peer", "list", "--json"]).await;
+    let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+    assert_eq!(list, status["peers"]);
+    let table = mesh.cli(&a, &["peer", "list"]).await;
+    assert!(table.contains("machine-b") && table.contains(id_b.trim()));
+}
+
 /// Forgetting a repo locally unregisters it on that machine only, as long
 /// as another machine holds it: the mesh keeps the repo, it can be cloned again right away (the daemon
 /// keeps the peers' announcements), and sync resumes in both directions

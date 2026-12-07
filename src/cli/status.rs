@@ -3,12 +3,16 @@
 //! The overview covers this machine, its peers and every mesh repo, cloned
 //! here or not. The repo view covers one repo and its workspaces across the
 //! mesh. Both end with the issues that need action.
+//!
+//! With `--json`, the daemon's whole state is printed as one JSON document
+//! instead, for scripts (see [`StatusDocument`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
 use clap::Args;
 use clap_complete::ArgValueCandidates;
+use serde::Serialize;
 
 use super::{complete, ui};
 use crate::{
@@ -27,18 +31,51 @@ pub struct StatusArgs {
     #[arg(add = ArgValueCandidates::new(complete::mesh_repos))]
     repo: Option<String>,
 
-    /// Print the daemon's full state as JSON
+    /// Print the daemon's full state as JSON, for scripts
+    ///
+    /// The document holds this machine's `name` and `endpoint` (its id, as
+    /// `jj-mesh peer id` prints it), its `peers` with their `name`,
+    /// `endpoint` and `connection`, the repos, and the `build` (commit) of
+    /// the running daemon.
     #[arg(long, conflicts_with = "repo")]
     json: bool,
 }
 
+/// The document `jj-mesh status --json` prints: the daemon's [`Status`],
+/// its fields at the top level, with what identifies the software next to
+/// them.
+///
+/// Scripts rely on these keys: fields are only added, never renamed.
+/// Endpoint ids are lowercase hex strings, the same text `jj-mesh peer id`
+/// prints; enums are objects keyed by their variant name (`{"Connected":
+/// {...}}`).
+#[derive(Debug, Serialize)]
+struct StatusDocument<'a> {
+    /// The `jj-mesh` version of this command. The daemon does not send
+    /// its own; it is the same whenever `build` is this command's build.
+    version: &'a str,
+    /// The build (commit) of the daemon that answered, as it greeted this
+    /// command, not this command's own. They are the same unless one is
+    /// built without a known commit or `JJ_MESH_IGNORE_BUILD` is set: the
+    /// CLI otherwise refuses to talk to a daemon of another build.
+    build: &'a str,
+    #[serde(flatten)]
+    status: &'a Status,
+}
+
 /// Runs the `status` command.
 pub fn run(args: &StatusArgs, dir: &ConfigDir) -> Result<()> {
-    let status = control::query_status_blocking(dir)?;
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&status)?);
+        let (status, build) = control::query_status_with_build_blocking(dir)?;
+        let document = StatusDocument {
+            version: env!("CARGO_PKG_VERSION"),
+            build: &build,
+            status: &status,
+        };
+        println!("{}", serde_json::to_string_pretty(&document)?);
         return Ok(());
     }
+    let status = control::query_status_blocking(dir)?;
     let issues = if let Some(name) = &args.repo {
         let id = print_repo(&status, name)?;
         repo_issues(&status, |repo| *repo == id)
@@ -434,4 +471,91 @@ fn workspace_issue(name: &str, place: &WorkspacePlace) -> Option<String> {
         WorkspacePlace::Peer { .. } => return None,
     };
     Some(issue)
+}
+
+#[cfg(test)]
+mod tests {
+    use iroh::SecretKey;
+    use serde_json::json;
+
+    use super::*;
+
+    /// The keys scripts read from `status --json`: the machine and each
+    /// peer are identified by name and by endpoint id, printed as the hex
+    /// string `peer id` prints, and the daemon build sits next to them.
+    #[test]
+    fn json_document_keys_are_stable() {
+        let me = SecretKey::from_bytes(&[1; 32]).public();
+        let peer = SecretKey::from_bytes(&[2; 32]).public();
+        let status = Status {
+            name: "laptop".to_owned(),
+            server: false,
+            endpoint: me,
+            uptime_secs: 7,
+            jj_version: None,
+            peers: vec![
+                PeerStatus {
+                    name: "desktop".to_owned(),
+                    endpoint: peer,
+                    server: true,
+                    last_seen_secs: None,
+                    connection: ConnectionStatus::Connected {
+                        path: Some(PathInfo {
+                            route: Route::Direct {
+                                addr: "192.0.2.1:4433".to_owned(),
+                            },
+                            rtt_ms: 3,
+                        }),
+                        since_secs: 5,
+                    },
+                },
+                PeerStatus {
+                    name: "phone".to_owned(),
+                    endpoint: me,
+                    server: false,
+                    last_seen_secs: Some(60),
+                    connection: ConnectionStatus::Connecting { failures: 2 },
+                },
+            ],
+            repos: Vec::new(),
+            available: Vec::new(),
+            holders: BTreeMap::new(),
+            conflicts: Vec::new(),
+            peer_reports: Vec::new(),
+        };
+        let document = StatusDocument {
+            version: "1.2.3",
+            build: "abc1234",
+            status: &status,
+        };
+
+        let json = serde_json::to_value(&document).unwrap();
+        assert_eq!(json["version"], "1.2.3");
+        assert_eq!(json["build"], "abc1234");
+        assert_eq!(json["name"], "laptop");
+        assert_eq!(json["endpoint"], me.to_string());
+        assert_eq!(me.to_string().len(), 64, "the full id, in hex");
+        assert_eq!(
+            json["peers"][0],
+            json!({
+                "name": "desktop",
+                "endpoint": peer.to_string(),
+                "server": true,
+                "last_seen_secs": null,
+                "connection": {
+                    "Connected": {
+                        "path": {
+                            "route": { "Direct": { "addr": "192.0.2.1:4433" } },
+                            "rtt_ms": 3,
+                        },
+                        "since_secs": 5,
+                    },
+                },
+            })
+        );
+        assert_eq!(
+            json["peers"][1]["connection"],
+            json!({ "Connecting": { "failures": 2 } })
+        );
+    }
 }
