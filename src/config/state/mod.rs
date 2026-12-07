@@ -39,7 +39,7 @@ pub use self::{
     membership::{Membership, MeshRepo, MeshRepoStatus, Peer, PeerStatus},
     repo::{ObjectHash, Repo, RepoId},
 };
-use super::{ConfigDir, validate_name};
+use super::{ConfigDir, Roster, validate_name};
 use crate::hint::hinted;
 
 /// Version of the `mesh.json` layout, bumped on incompatible changes.
@@ -648,9 +648,20 @@ impl MeshState {
     /// Copies of our own record are absorbed by [`Machine::observe`] and
     /// never stored as peers.
     ///
-    /// Returns the names of the repos unregistered here because the mesh
-    /// removed them.
-    pub fn merge_membership(&mut self, remote: &Membership, local: &EndpointId) -> Vec<String> {
+    /// The `roster` gates admissions: an alive record for a machine not
+    /// alive here (unknown, or held as removed) is only adopted when the
+    /// roster admits its endpoint. Records about the peers already held
+    /// (renames, roles, removals) and tombstones of unknown machines merge
+    /// whatever the roster says, so removals still reach every machine
+    /// and cannot be undone by one that missed them. A refused record is
+    /// not stored, so this machine does not gossip it further either.
+    pub fn merge_membership(
+        &mut self,
+        remote: &Membership,
+        local: &EndpointId,
+        roster: &Roster,
+    ) -> Merged {
+        let mut refused_peers = Vec::new();
         for (endpoint, record) in &remote.peers {
             if endpoint == local {
                 self.machine.observe(record);
@@ -661,13 +672,19 @@ impl MeshState {
             {
                 continue;
             }
-            if should_adopt(&self.peers, endpoint, record) {
-                self.peers.insert(*endpoint, record.clone());
+            if !should_adopt(&self.peers, endpoint, record) {
+                continue;
             }
+            let admission = record.name().is_some() && self.peer_name(endpoint).is_none();
+            if admission && !roster.admits(endpoint) {
+                refused_peers.push(*endpoint);
+                continue;
+            }
+            self.peers.insert(*endpoint, record.clone());
         }
 
         // Only new ids can add live repos: a tombstone is final.
-        let mut removed = Vec::new();
+        let mut removed_repos = Vec::new();
         for (id, record) in &remote.repos {
             if !record.is_valid() {
                 continue;
@@ -684,14 +701,17 @@ impl MeshState {
             if record.name().is_none() {
                 let name = held.name().map(str::to_owned);
                 if self.unregister_repo(id).is_some() {
-                    removed.push(name.unwrap_or_else(|| id.to_string()));
+                    removed_repos.push(name.unwrap_or_else(|| id.to_string()));
                 }
             }
             self.mesh_repos.insert(id.clone(), record.clone());
         }
 
         self.merge_claims(remote, local);
-        removed
+        Merged {
+            removed_repos,
+            refused_peers,
+        }
     }
 
     /// Merges the gossiped workspace claims: only alive peers' are kept.
@@ -719,6 +739,17 @@ impl MeshState {
         self.peer_claims
             .retain(|endpoint, _| peers.get(endpoint).and_then(Peer::name).is_some());
     }
+}
+
+/// What [`MeshState::merge_membership`] did beyond updating the records.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Merged {
+    /// The names of the repos unregistered here because the mesh removed
+    /// them.
+    pub removed_repos: Vec<String>,
+    /// The machines gossiped as alive that were not adopted, because the
+    /// roster does not admit them.
+    pub refused_peers: Vec<EndpointId>,
 }
 
 /// Resolves a path to its canonical form, falling back to the path as
@@ -859,33 +890,123 @@ mod tests {
         };
 
         let mut state = MeshState::default();
-        state.merge_membership(&membership(alive(2, "laptop")), &local);
+        state.merge_membership(&membership(alive(2, "laptop")), &local, &Roster::open());
         assert_eq!(state.peer_name(&peer), Some("laptop"));
 
         // A lower version never downgrades the record...
-        state.merge_membership(&membership(alive(1, "aaa")), &local);
+        state.merge_membership(&membership(alive(1, "aaa")), &local, &Roster::open());
         assert_eq!(state.peer_name(&peer), Some("laptop"));
 
         // ...an equal version only wins with a smaller name, so every
         // machine settles on the same one...
-        state.merge_membership(&membership(alive(2, "zzz")), &local);
+        state.merge_membership(&membership(alive(2, "zzz")), &local, &Roster::open());
         assert_eq!(state.peer_name(&peer), Some("laptop"));
-        state.merge_membership(&membership(alive(2, "aaa")), &local);
+        state.merge_membership(&membership(alive(2, "aaa")), &local, &Roster::open());
         assert_eq!(state.peer_name(&peer), Some("aaa"));
 
         // ...re-merging the same membership changes nothing, which is what
         // stops the gossip from echoing forever...
         let before = state.clone();
-        state.merge_membership(&membership(alive(2, "aaa")), &local);
+        state.merge_membership(&membership(alive(2, "aaa")), &local, &Roster::open());
         assert_eq!(state, before);
 
         // ...a removal at the same version wins the tie...
-        state.merge_membership(&membership(removed(2)), &local);
+        state.merge_membership(&membership(removed(2)), &local, &Roster::open());
         assert_eq!(state.peer_name(&peer), None);
 
         // ...and a higher version supersedes the tombstone (re-pairing).
-        state.merge_membership(&membership(alive(3, "laptop")), &local);
+        state.merge_membership(&membership(alive(3, "laptop")), &local, &Roster::open());
         assert_eq!(state.peer_name(&peer), Some("laptop"));
+    }
+
+    /// A roster gates the machines the gossip can add, not what it says
+    /// about the ones already held.
+    #[test]
+    fn roster_gates_gossiped_admissions() {
+        let local = SecretKey::generate().public();
+        let (listed, unlisted) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        let alive = |version, name: &str| Peer {
+            version,
+            status: PeerStatus::Alive {
+                name: name.to_owned(),
+                server: false,
+            },
+        };
+        let removed = |version| Peer {
+            version,
+            status: PeerStatus::Removed,
+        };
+        let membership = |records: &[(EndpointId, Peer)]| Membership {
+            peers: records.iter().cloned().collect(),
+            ..Default::default()
+        };
+        let roster = Roster::listing([listed]);
+        let gossip = membership(&[(listed, alive(1, "laptop")), (unlisted, alive(1, "phone"))]);
+
+        // Without a roster every gossiped peer is adopted...
+        let mut state = MeshState::default();
+        let merged = state.merge_membership(&gossip, &local, &Roster::open());
+        assert_eq!(state.alive_peers().count(), 2);
+        assert_eq!(merged, Merged::default());
+
+        // ...with one, only the listed are, and the refused are reported
+        // and leave no record to gossip further...
+        let mut state = MeshState::default();
+        let merged = state.merge_membership(&gossip, &local, &roster);
+        assert_eq!(state.peer_name(&listed), Some("laptop"));
+        assert!(!state.peers.contains_key(&unlisted));
+        assert_eq!(merged.refused_peers, [unlisted]);
+        assert!(!state.membership(local).peers.contains_key(&unlisted));
+
+        // ...and a roster that could not be read admits nobody.
+        let mut state = MeshState::default();
+        let merged = state.merge_membership(&gossip, &local, &Roster::closed());
+        assert!(state.peers.is_empty());
+        assert_eq!(merged.refused_peers.len(), 2);
+
+        // A peer held before the roster existed keeps merging: renames...
+        let mut state = MeshState::default();
+        state.add_peer(unlisted, "phone".to_owned()).unwrap();
+        let renamed = membership(&[(unlisted, alive(2, "tablet"))]);
+        let merged = state.merge_membership(&renamed, &local, &roster);
+        assert_eq!(state.peer_name(&unlisted), Some("tablet"));
+        assert_eq!(merged, Merged::default());
+
+        // ...and its removal, which a re-add through the gossip cannot
+        // undo, however high its version...
+        state.merge_membership(&membership(&[(unlisted, removed(3))]), &local, &roster);
+        assert_eq!(state.peers[&unlisted], removed(3));
+        let readded = membership(&[(unlisted, alive(9, "phone"))]);
+        let merged = state.merge_membership(&readded, &local, &roster);
+        assert_eq!(state.peers[&unlisted], removed(3));
+        assert_eq!(merged.refused_peers, [unlisted]);
+
+        // ...unless the roster lists it by then.
+        let merged = state.merge_membership(&readded, &local, &Roster::listing([unlisted]));
+        assert_eq!(state.peer_name(&unlisted), Some("phone"));
+        assert_eq!(merged, Merged::default());
+
+        // The tombstone of a machine never held is remembered, so a stale
+        // alive record cannot bring it in once it is listed; one outranked
+        // by a tombstone is not an admission, and is not reported.
+        let mut state = MeshState::default();
+        state.merge_membership(&membership(&[(listed, removed(4))]), &local, &roster);
+        assert_eq!(state.peers[&listed], removed(4));
+        let outdated = membership(&[(listed, alive(4, "laptop"))]);
+        let merged = state.merge_membership(&outdated, &local, &Roster::closed());
+        assert_eq!(state.peers[&listed], removed(4));
+        assert_eq!(merged, Merged::default());
+
+        // Our own record is not a peer: the roster does not apply to it.
+        let mut state = MeshState::default();
+        state.rename_machine("desk".to_owned()).unwrap();
+        let about_us = membership(&[(local, alive(5, "stale"))]);
+        let merged = state.merge_membership(&about_us, &local, &Roster::closed());
+        assert_eq!(state.machine, Machine::new("desk", 6));
+        assert_eq!(merged, Merged::default());
     }
 
     #[test]
@@ -910,19 +1031,19 @@ mod tests {
         assert_eq!(state.membership(local).peers[&local], alive(1, "desk"));
 
         // A copy under our name is only matched...
-        state.merge_membership(&about_us(alive(3, "desk")), &local);
+        state.merge_membership(&about_us(alive(3, "desk")), &local, &Roster::open());
         assert_eq!(state.machine, Machine::new("desk", 3));
 
         // ...one under another name is outranked, so ours wins the merge
         // everywhere...
-        state.merge_membership(&about_us(alive(5, "stale")), &local);
+        state.merge_membership(&about_us(alive(5, "stale")), &local, &Roster::open());
         assert_eq!(state.machine, Machine::new("desk", 6));
         assert!(alive(6, "desk").outranks(&alive(5, "stale")));
 
         // ...as is one with another role.
         state.set_server(true).unwrap();
         assert_eq!(state.machine.version, 7);
-        state.merge_membership(&about_us(alive(7, "desk")), &local);
+        state.merge_membership(&about_us(alive(7, "desk")), &local, &Roster::open());
         assert_eq!(state.machine.version, 8);
         assert!(state.membership(local).peers[&local].is_server());
         state.set_server(false).unwrap();
@@ -934,7 +1055,7 @@ mod tests {
             version: 10,
             status: PeerStatus::Removed,
         };
-        state.merge_membership(&about_us(removed.clone()), &local);
+        state.merge_membership(&about_us(removed.clone()), &local, &Roster::open());
         assert_eq!(state.machine, Machine::new("desk", 10));
         assert!(!state.membership(local).peers[&local].outranks(&removed));
 
@@ -991,10 +1112,10 @@ mod tests {
 
         let mut a = MeshState::default();
         a.mesh_repos.insert(id.clone(), present(2, "a"));
-        a.merge_membership(&membership("b"), &local);
+        a.merge_membership(&membership("b"), &local, &Roster::open());
         let mut b = MeshState::default();
         b.mesh_repos.insert(id.clone(), present(2, "b"));
-        b.merge_membership(&membership("a"), &local);
+        b.merge_membership(&membership("a"), &local, &Roster::open());
 
         assert_eq!(a.repo_name(&id), Some("a"));
         assert_eq!(b.repo_name(&id), Some("a"));
@@ -1013,7 +1134,7 @@ mod tests {
             repos: BTreeMap::from([(id.clone(), present(9, "proj"))]),
             ..Default::default()
         };
-        state.merge_membership(&membership, &local);
+        state.merge_membership(&membership, &local, &Roster::open());
         assert_eq!(state.repo_name(&id), None);
     }
 
@@ -1032,7 +1153,7 @@ mod tests {
             ]),
             ..Default::default()
         };
-        state.merge_membership(&membership, &local);
+        state.merge_membership(&membership, &local, &Roster::open());
 
         assert_eq!(state.mesh_repos.len(), 2);
         let mut both = vec![&ours, &theirs];
@@ -1141,11 +1262,11 @@ mod tests {
             repos: BTreeMap::from([(id.clone(), record)]),
             ..Default::default()
         };
-        let unregistered = state.merge_membership(&membership(removed), &local);
-        assert_eq!(unregistered, ["proj"]);
+        let merged = state.merge_membership(&membership(removed), &local, &Roster::open());
+        assert_eq!(merged.removed_repos, ["proj"]);
         assert!(state.repos.is_empty());
 
-        state.merge_membership(&membership(present(1, "proj")), &local);
+        state.merge_membership(&membership(present(1, "proj")), &local, &Roster::open());
         assert_eq!(state.repo_name(&id), None);
     }
 
@@ -1270,16 +1391,32 @@ mod tests {
             ..Default::default()
         };
 
-        state.merge_membership(&membership(stranger, claims(1, &id, &["x"])), &local);
+        state.merge_membership(
+            &membership(stranger, claims(1, &id, &["x"])),
+            &local,
+            &Roster::open(),
+        );
         assert!(state.peer_claims.is_empty());
 
-        state.merge_membership(&membership(peer, claims(2, &id, &["x"])), &local);
-        state.merge_membership(&membership(peer, claims(1, &id, &["y"])), &local);
+        state.merge_membership(
+            &membership(peer, claims(2, &id, &["x"])),
+            &local,
+            &Roster::open(),
+        );
+        state.merge_membership(
+            &membership(peer, claims(1, &id, &["y"])),
+            &local,
+            &Roster::open(),
+        );
         assert_eq!(state.repo_claims(&id).others["x"], ["desktop"]);
         assert!(!state.repo_claims(&id).others.contains_key("y"));
 
         // Invalid names poison the whole record.
-        state.merge_membership(&membership(peer, claims(3, &id, &["bad\u{202E}"])), &local);
+        state.merge_membership(
+            &membership(peer, claims(3, &id, &["bad\u{202E}"])),
+            &local,
+            &Roster::open(),
+        );
         assert!(state.repo_claims(&id).others.contains_key("x"));
 
         state.remove_peer("desktop").unwrap();
@@ -1300,7 +1437,7 @@ mod tests {
             claims: BTreeMap::from([(local, claims(5, &id, &["old"]))]),
             ..Default::default()
         };
-        state.merge_membership(&copy, &local);
+        state.merge_membership(&copy, &local, &Roster::open());
         assert_eq!(state.claims.version, 6);
         assert_eq!(
             state.repo_claims(&id).ours,

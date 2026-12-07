@@ -17,7 +17,7 @@ use std::{
 };
 
 use anyhow::Result;
-use iroh::address_lookup::MemoryLookup;
+use iroh::{EndpointId, address_lookup::MemoryLookup};
 use jj_mesh::{
     config::{ConfigDir, MeshState},
     daemon::{
@@ -219,6 +219,20 @@ impl Machine {
         .await;
     }
 
+    /// This machine's endpoint id.
+    pub async fn endpoint(&self) -> EndpointId {
+        self.status().await.endpoint
+    }
+
+    /// Writes `text` as this machine's `roster.json`, replacing it
+    /// atomically as the tool managing a roster must. The daemon may be
+    /// running: it reads the roster whenever it needs it.
+    pub fn write_roster(&self, text: &str) {
+        let tmp = self.config.path().join("roster.json.tmp");
+        std::fs::write(&tmp, text).unwrap();
+        std::fs::rename(&tmp, self.config_dir().roster_file()).unwrap();
+    }
+
     /// Renames this machine, as `jj-mesh peer rename` would.
     pub async fn rename(&self, name: &str) {
         let response = self
@@ -382,6 +396,11 @@ impl Machine {
             }
         }
     }
+}
+
+/// The text of a `roster.json` listing `peers`.
+pub fn roster(peers: &[EndpointId]) -> String {
+    serde_json::json!({ "version": 1, "peers": peers }).to_string()
 }
 
 /// Pairs `a` (hosting) with `b` (joining) and waits until the persistent

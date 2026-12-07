@@ -5,15 +5,18 @@
 //! sets and the hub is what makes that guarantee structural rather than a
 //! convention on callers.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::Result;
 use iroh::EndpointId;
-use tracing::info;
+use tracing::{info, warn};
 
 use super::{bare::BareRepos, hub::SyncHub, peers::PeerSet, repos::RepoSet};
 use crate::{
-    config::{ConfigDir, Membership, MeshState},
+    config::{ConfigDir, Membership, MeshState, Roster},
     net::pair,
 };
 
@@ -24,6 +27,8 @@ pub struct MeshStore {
     /// This machine's endpoint, under which its own record is gossiped.
     local: EndpointId,
     state: Mutex<MeshState>,
+    /// Locked before `state`, never the other way around.
+    roster: Mutex<RosterGate>,
     peers: Arc<PeerSet>,
     repos: Arc<RepoSet>,
     bare: Arc<BareRepos>,
@@ -52,6 +57,7 @@ impl MeshStore {
             dir,
             local,
             state: Mutex::new(state),
+            roster: Mutex::new(RosterGate::default()),
             peers,
             repos,
             bare,
@@ -78,11 +84,22 @@ impl MeshStore {
     /// persisted and re-broadcast, which carries membership across machines
     /// that are not directly exchanging, while one that changes nothing is
     /// silent, which stops the echo.
+    ///
+    /// The roster is read here, on every merge, so the state stays free of
+    /// file access and a rewritten roster applies to the next membership
+    /// received (see `config::roster`).
     pub fn merge_membership(&self, remote: &Membership) -> Result<()> {
-        let removed = self.update(|state| Ok(state.merge_membership(remote, &self.local)))?;
-        for repo in removed {
+        let mut gate = self.roster.lock().unwrap();
+        let roster = gate.read(&self.dir);
+        let merged = self.update(|state| {
+            let merged = state.merge_membership(remote, &self.local, &roster);
+            gate.forget_admitted(state);
+            Ok(merged)
+        })?;
+        for repo in merged.removed_repos {
             info!(%repo, "repo removed from the mesh by a peer; no longer syncing it");
         }
+        gate.log_refused(merged.refused_peers);
         Ok(())
     }
 
@@ -126,5 +143,60 @@ impl MeshStore {
         }
 
         Ok(value)
+    }
+}
+
+/// Refused endpoints remembered so each is logged once. Paired peers are
+/// trusted, but one gossiping endless endpoints must not grow this
+/// without bound: past the cap, refusals are no longer logged.
+const MAX_LOGGED_REFUSALS: usize = 1024;
+
+/// Reads the roster for the store, logging what it gates without
+/// repeating itself: memberships arrive on every change anywhere in the
+/// mesh and every few minutes, each carrying the same refused machines.
+#[derive(Debug, Default)]
+struct RosterGate {
+    /// Why the roster could not be read last time, if it could not.
+    unreadable: Option<String>,
+    /// The refused endpoints already logged.
+    logged: BTreeSet<EndpointId>,
+}
+
+impl RosterGate {
+    /// Reads the roster. One that cannot be read admits nobody, which is
+    /// warned about once per distinct failure.
+    fn read(&mut self, dir: &ConfigDir) -> Roster {
+        match Roster::load(dir) {
+            Ok(roster) => {
+                if self.unreadable.take().is_some() {
+                    info!("roster readable again");
+                }
+                roster
+            }
+            Err(err) => {
+                let error = format!("{err:#}");
+                if self.unreadable.as_ref() != Some(&error) {
+                    warn!(%error, "cannot read the roster; admitting no new peer until it is fixed");
+                    self.unreadable = Some(error);
+                }
+                Roster::closed()
+            }
+        }
+    }
+
+    /// Logs the endpoints the roster refused, once each.
+    fn log_refused(&mut self, refused: Vec<EndpointId>) {
+        for endpoint in refused {
+            if self.logged.len() < MAX_LOGGED_REFUSALS && self.logged.insert(endpoint) {
+                info!(%endpoint, "ignoring a peer learned by gossip: the roster does not list it");
+            }
+        }
+    }
+
+    /// Forgets the logged endpoints that are peers in `state` by now, so
+    /// a later refusal of theirs (after a removal) is logged again.
+    fn forget_admitted(&mut self, state: &MeshState) {
+        self.logged
+            .retain(|endpoint| state.peer_name(endpoint).is_none());
     }
 }

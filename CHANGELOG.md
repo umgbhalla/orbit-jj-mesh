@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- A machine with a `roster.json` in its config directory only adopts the machines it learns from
+  its peers when the roster lists their endpoint id, for meshes whose membership is managed by an
+  external tool. Without the file, nothing changes.
+
 ## [0.3.2] - 2026-12-06
 
 ### Added

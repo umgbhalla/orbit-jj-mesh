@@ -30,7 +30,10 @@
 // machine has full read/write access to every mesh repo and can pair other
 // machines: there are no permissions. Connections are end-to-end encrypted
 // and mutually authenticated with per-machine keys, and only known peers
-// connect outside a pairing window. Paired machines are trusted: bounds
+// connect outside a pairing window. A machine with a roster
+// (`config::roster`) only adopts the peers gossiped to it that the roster
+// lists, for meshes whose membership is decided by a tool rather than by
+// every machine. Paired machines are trusted: bounds
 // only guard what unauthenticated endpoints can reach and stop runaway
 // bugs, while synced data is still validated before it becomes visible
 // (see below), and text reaching the terminal is sanitized.

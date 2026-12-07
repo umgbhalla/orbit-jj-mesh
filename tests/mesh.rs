@@ -4,8 +4,8 @@ mod harness;
 
 use std::fs;
 
-use harness::{TestMesh, add_and_clone, connect, descriptions, wait_converged};
-use jj_mesh::daemon::control::{Request, Response, WorkspacePlace};
+use harness::{TestMesh, add_and_clone, connect, descriptions, roster, wait_converged};
+use jj_mesh::daemon::control::{ConnectionStatus, Request, Response, WorkspacePlace};
 use serde_json::json;
 
 /// Machines that never paired directly learn about each other through
@@ -306,6 +306,69 @@ async fn rehosting_replaces_the_ticket() {
     // ...while the fresh one pairs.
     b.join_pairing(fresh).await;
     a.wait_peer_connected("machine-b").await;
+}
+
+/// A machine with a roster only adopts the gossiped peers it lists. The
+/// roster is read on every membership, so rewriting it needs no restart,
+/// and one that cannot be parsed admits nobody.
+#[tokio::test]
+async fn roster_gates_gossiped_peers() {
+    let mesh = TestMesh::new();
+    let (a, b) = mesh.connected_pair().await;
+    let c = mesh.machine("machine-c").await;
+    let (id_a, id_b) = (a.endpoint().await, b.endpoint().await);
+    // B renames itself to mark a membership: once C shows the new name,
+    // it merged everything B gossiped along, A's record included.
+    let gossip = async |name: &str| {
+        b.rename(name).await;
+        c.wait(&format!("{name} gossiped"), |s| {
+            s.peers.iter().any(|peer| peer.name == name)
+        })
+        .await;
+    };
+    let peers_of_c = async || {
+        let status = c.status().await;
+        let peers = status.peers.into_iter().map(|peer| peer.endpoint);
+        peers.collect::<Vec<_>>()
+    };
+
+    // C's roster is damaged. Pairing with a ticket still works, but the
+    // peer it learns from B is not adopted: A, which has no roster and
+    // adopted C, is refused when it dials.
+    c.write_roster("{ not json");
+    connect(&b, &c).await;
+    gossip("machine-b-1").await;
+    assert_eq!(peers_of_c().await, [id_b]);
+    a.wait("machine-c refusing the connection", |s| {
+        s.peers.iter().any(|peer| {
+            peer.name == "machine-c" && matches!(peer.connection, ConnectionStatus::Backoff { .. })
+        })
+    })
+    .await;
+
+    // A valid roster that does not list A refuses it as well...
+    c.write_roster(&roster(&[id_b]));
+    gossip("machine-b-2").await;
+    assert_eq!(peers_of_c().await, [id_b]);
+
+    // ...and listing A admits it on the next membership: both connect.
+    c.write_roster(&roster(&[id_a, id_b]));
+    gossip("machine-b-3").await;
+    c.wait_peer_connected("machine-a").await;
+    a.wait_peer_connected("machine-c").await;
+
+    // Dropping A from the roster does not evict it: removing a peer is
+    // an explicit action, which still reaches every machine.
+    c.write_roster(&roster(&[id_b]));
+    gossip("machine-b-4").await;
+    assert_eq!(c.status().await.peers.len(), 2);
+    let removed = b
+        .request(&Request::RemovePeer {
+            peer: "machine-a".to_owned(),
+        })
+        .await;
+    assert!(matches!(removed, Response::PeerRemoved(_)), "{removed:?}");
+    c.wait("machine-a removed", |s| s.peers.len() == 1).await;
 }
 
 /// Flips a bit in the ticket's trailing bytes, which hold the secret (the
