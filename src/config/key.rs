@@ -84,3 +84,36 @@ impl MachineKey {
         &self.0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Looking a key up never creates one: only `from_config` does, and
+    /// both then agree on the identity.
+    #[test]
+    fn existing_never_generates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = ConfigDir::new(Some(tmp.path().to_owned())).unwrap();
+
+        assert!(MachineKey::existing(&dir).unwrap().is_none());
+        assert!(!dir.machine_key().exists());
+
+        let generated = MachineKey::from_config(&dir).unwrap();
+        let existing = MachineKey::existing(&dir).unwrap().unwrap();
+        assert_eq!(existing.endpoint_id(), generated.endpoint_id());
+    }
+
+    /// An unreadable key is an error, not a missing one: it must never be
+    /// replaced by a fresh identity.
+    #[test]
+    fn corrupt_key_is_not_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = ConfigDir::new(Some(tmp.path().to_owned())).unwrap();
+        fs::write(dir.machine_key(), "not a key").unwrap();
+
+        assert!(MachineKey::existing(&dir).is_err());
+        assert!(MachineKey::from_config(&dir).is_err());
+        assert_eq!(fs::read_to_string(dir.machine_key()).unwrap(), "not a key");
+    }
+}

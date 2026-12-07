@@ -12,7 +12,8 @@ use crate::{
 ///
 /// The id is the public half of the machine key, and the key under which
 /// the other machines of the mesh list this one. It is read from the
-/// configuration directory, without the daemon, and nothing is written.
+/// configuration directory, without the daemon. A machine that has no key
+/// yet is an error: this command never generates one.
 #[derive(Debug, Args)]
 pub struct IdArgs {}
 
