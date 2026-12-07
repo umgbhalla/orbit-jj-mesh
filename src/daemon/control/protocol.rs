@@ -123,6 +123,17 @@ pub enum Request {
     /// published when the merge would be destructive. Answered like
     /// [`Request::CloneRepo`].
     ImportRepo { name: String, path: PathBuf },
+    /// Tell whether the operation `op` is in the op store of the registered
+    /// repo `repo`, e.g. to learn that an operation made on another machine
+    /// arrived here. Answered with [`Response::HasOp`] or
+    /// [`Response::Error`].
+    ///
+    /// `op` is a full hex operation id: this is a machine interface, and a
+    /// prefix is an error, as is a repo not registered on this machine. An
+    /// absent operation is not an error. Stored does not mean published:
+    /// a synced operation is stored shortly before it becomes an op head
+    /// or an ancestor of one. The root operation counts as stored.
+    HasOp { repo: String, op: String },
 }
 
 /// A daemon answer to a [`Request`].
@@ -189,6 +200,8 @@ pub enum Response {
         error: String,
         hint: String,
     },
+    /// Whether the operation is in the op store of the repo.
+    HasOp(bool),
 }
 
 impl Response {
@@ -443,3 +456,26 @@ pub(super) const BUILD: &str = env!("JJ_MESH_COMMIT");
 
 /// Size bound of the [`BUILD`] greeting.
 pub(super) const MAX_BUILD_SIZE: u32 = 256;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The variants appended last keep their position on the wire: a CLI
+    /// and a daemon of compatible builds must agree on them.
+    #[test]
+    fn appended_variants_keep_their_position() {
+        let request = Request::HasOp {
+            repo: "r".to_owned(),
+            op: "ab".to_owned(),
+        };
+        assert_eq!(
+            postcard::to_stdvec(&request).unwrap(),
+            [15, 1, b'r', 2, b'a', b'b'],
+        );
+        assert_eq!(
+            postcard::to_stdvec(&Response::HasOp(true)).unwrap(),
+            [19, 1]
+        );
+    }
+}

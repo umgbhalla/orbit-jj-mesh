@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use iroh::Endpoint;
+use pollster::FutureExt as _;
 use tokio::{
     io::{AsyncRead, AsyncReadExt as _},
     net::{UnixListener, UnixStream},
@@ -260,6 +261,7 @@ async fn handle_client(
         Request::ImportRepo { name, path } => {
             pull::pull_repo(&mut stream, &ctx, &name, &path, Mode::Import).await
         }
+        Request::HasOp { repo, op } => reply(&mut stream, has_op(&ctx, &repo, op).await).await,
     };
 
     if let Err(err) = served {
@@ -401,6 +403,29 @@ async fn store_repo(ctx: &ControlContext, name: &str) -> Result<Response> {
     let path = ctx.bare.store(&ctx.store, &id).await?;
     info!(repo = %name, "repo moved to a bare repo");
     Ok(Response::RepoStored { path })
+}
+
+/// Tells whether an operation is in the op store of a registered repo,
+/// bare or not. The stores are opened for each request, on a blocking
+/// thread, instead of asking the repo's task: the answer then never lags
+/// behind a sync, and does not depend on the state of the watch.
+async fn has_op(ctx: &ControlContext, name: &str, op: String) -> Result<Response> {
+    let state = ctx.store.snapshot();
+    let id = state.resolve_repo(name)?;
+    let path = state
+        .repos
+        .get(&id)
+        .map(|repo| repo.path.clone())
+        .with_context(|| format!("{name} is not registered on this machine"))?;
+
+    let stored = crate::spawn_blocking(move || -> Result<bool> {
+        let repo = JjRepo::discover(&path)?.open()?;
+        let op = repo.parse_operation_id(&op)?;
+        repo.has_operation(&op).block_on()
+    })
+    .await
+    .context("operation lookup task failed")??;
+    Ok(Response::HasOp(stored))
 }
 
 /// Tombstones a paired peer; the peer set disconnects it immediately and

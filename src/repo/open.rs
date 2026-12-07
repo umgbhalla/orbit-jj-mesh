@@ -137,6 +137,23 @@ impl OpenRepo {
         Ok(matches!(resolution, PrefixResolution::SingleMatch(_)))
     }
 
+    /// Parses a full hex operation id, as `jj op log -T id` prints it.
+    ///
+    /// Prefixes are refused, even unique ones: a caller holding a prefix
+    /// cannot tell which operation it asks about once another one shares
+    /// it.
+    pub fn parse_operation_id(&self, hex: &str) -> Result<OperationId> {
+        let len = self.root_operation_id().as_bytes().len();
+        let id = OperationId::try_from_hex(hex)
+            .with_context(|| format!("{hex} is not a hex operation id"))?;
+        ensure!(
+            id.as_bytes().len() == len,
+            "{hex} is not a full operation id ({} hex digits)",
+            len * 2,
+        );
+        Ok(id)
+    }
+
     /// The announced heads that are not stored or not published. Blocking.
     pub fn missing_heads(&self, announced: &[OperationId]) -> Result<Vec<OperationId>> {
         self.missing_heads_within(announced, 1 << 16)
@@ -703,6 +720,19 @@ mod tests {
         // A truncated id is a prefix of a stored one, but not stored itself.
         let truncated = OperationId::new(heads[0].as_bytes()[..8].to_vec());
         assert!(!repo.has_operation(&truncated).await.unwrap());
+
+        // Only full hex ids parse.
+        let hex = heads[0].hex();
+        assert_eq!(repo.parse_operation_id(&hex).unwrap(), heads[0]);
+        for bad in [
+            "",
+            "xyz",
+            &hex[..16],
+            &hex[..hex.len() - 1],
+            &format!("{hex}00"),
+        ] {
+            assert!(repo.parse_operation_id(bad).is_err(), "{bad:?}");
+        }
     }
 
     /// Ops and views replicated as raw bytes keep their ids byte for byte,

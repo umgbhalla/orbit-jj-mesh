@@ -306,6 +306,29 @@ impl Machine {
         assert!(matches!(added, Response::RepoAdded), "{added:?}");
     }
 
+    /// Asks whether the operation `op` is stored in the repo `repo` here,
+    /// as `jj-mesh repo has-op` would.
+    pub async fn has_op(&self, repo: &str, op: &str) -> Result<bool> {
+        let request = Request::HasOp {
+            repo: repo.to_owned(),
+            op: op.to_owned(),
+        };
+        match self.try_request(&request).await? {
+            Response::HasOp(stored) => Ok(stored),
+            other => panic!("{}: unexpected response {other:?}", self.name),
+        }
+    }
+
+    /// Waits until the operation `op` is stored in the repo `repo` here.
+    pub async fn wait_op(&self, repo: &str, op: &str) {
+        poll(async || match self.has_op(repo, op).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!("{}: timed out waiting for {op}", self.name)),
+            Err(err) => Err(format!("{}: {err:#}", self.name)),
+        })
+        .await;
+    }
+
     /// Waits until the peer named `peer` has an established connection.
     pub async fn wait_peer_connected(&self, peer: &str) {
         self.wait(&format!("{peer} connected"), |s| {
