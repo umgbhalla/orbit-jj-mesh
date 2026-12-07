@@ -26,11 +26,19 @@ pub struct StatusArgs {
     /// Show the details of this repo, by name or id
     #[arg(add = ArgValueCandidates::new(complete::mesh_repos))]
     repo: Option<String>,
+
+    /// Print the daemon's full state as JSON
+    #[arg(long, conflicts_with = "repo")]
+    json: bool,
 }
 
 /// Runs the `status` command.
 pub fn run(args: &StatusArgs, dir: &ConfigDir) -> Result<()> {
     let status = control::query_status_blocking(dir)?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&status)?);
+        return Ok(());
+    }
     let issues = if let Some(name) = &args.repo {
         let id = print_repo(&status, name)?;
         repo_issues(&status, |repo| *repo == id)

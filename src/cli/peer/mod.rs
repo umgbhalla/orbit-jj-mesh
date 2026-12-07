@@ -1,6 +1,8 @@
 //! `jj-mesh peer`: manage the paired machines.
 
 mod add;
+mod id;
+mod list;
 mod remove;
 mod rename;
 
@@ -23,6 +25,8 @@ pub struct PeerArgs {
 #[derive(Debug, Subcommand)]
 enum PeerCommand {
     Add(add::AddArgs),
+    Id(id::IdArgs),
+    List(list::ListArgs),
     Remove(remove::RemoveArgs),
     Rename(rename::RenameArgs),
 }
@@ -31,6 +35,8 @@ enum PeerCommand {
 pub fn run(args: PeerArgs, dir: &ConfigDir) -> Result<()> {
     match args.command {
         PeerCommand::Add(args) => add::run(args, dir),
+        PeerCommand::Id(args) => id::run(&args, dir),
+        PeerCommand::List(args) => list::run(&args, dir),
         PeerCommand::Remove(args) => remove::run(args, dir),
         PeerCommand::Rename(args) => rename::run(args, dir),
     }

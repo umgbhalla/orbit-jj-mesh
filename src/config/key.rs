@@ -23,11 +23,20 @@ impl MachineKey {
     /// Loads the key from the configuration directory, generating and
     /// persisting a new one on first use.
     pub fn from_config(config: &ConfigDir) -> Result<Self> {
+        match Self::existing(config)? {
+            Some(key) => Ok(key),
+            None => Self::generate(&config.machine_key()),
+        }
+    }
+
+    /// Loads the key from the configuration directory, `None` when this
+    /// machine has none yet. Never writes.
+    pub fn existing(config: &ConfigDir) -> Result<Option<Self>> {
         let key_file = config.machine_key();
 
         match fs::read_to_string(&key_file) {
-            Ok(content) => Self::from_base64(&content),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Self::generate(&key_file),
+            Ok(content) => Self::from_base64(&content).map(Some),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err).with_context(|| format!("cannot read {}", key_file.display())),
         }
     }
