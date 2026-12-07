@@ -36,6 +36,8 @@ fn builds_differ(daemon: &str, cli: &str) -> bool {
 #[derive(Debug)]
 pub struct ControlClient {
     stream: UnixStream,
+    /// See [`Self::daemon_build`].
+    build: String,
 }
 
 impl ControlClient {
@@ -79,7 +81,14 @@ impl ControlClient {
                 RESTART_HINT,
             ));
         }
-        Ok(Some(ControlClient { stream }))
+        Ok(Some(ControlClient { stream, build }))
+    }
+
+    /// The build (commit) the daemon greeted this connection with. It is
+    /// this CLI's build too, unless one of them is built without a known
+    /// commit or the check is disabled (see [`IGNORE_BUILD_VAR`]).
+    pub fn daemon_build(&self) -> &str {
+        &self.build
     }
 
     /// Connects to the daemon serving this configuration; errors when none
@@ -133,6 +142,16 @@ pub fn query_status_blocking(dir: &ConfigDir) -> Result<Status> {
     block_on(async {
         let mut client = ControlClient::connect_required(dir).await?;
         status(&mut client, CLIENT_TIMEOUT).await
+    })
+}
+
+/// Like [`query_status_blocking`], also returning the build of the daemon
+/// that answered (see [`ControlClient::daemon_build`]). Blocking.
+pub fn query_status_with_build_blocking(dir: &ConfigDir) -> Result<(Status, String)> {
+    block_on(async {
+        let mut client = ControlClient::connect_required(dir).await?;
+        let status = status(&mut client, CLIENT_TIMEOUT).await?;
+        Ok((status, client.build))
     })
 }
 
@@ -272,6 +291,23 @@ mod tests {
         daemon.await.unwrap();
     }
 
+    /// The client keeps the build the daemon greeted with, whatever its
+    /// own: builds without a known commit are not compared.
+    #[tokio::test]
+    async fn keeps_the_daemon_build() {
+        let (_tmp, dir, listener) = fake_daemon();
+        let daemon = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            write_message(&mut stream, &"unknown-fake", MAX_BUILD_SIZE)
+                .await
+                .unwrap();
+        });
+
+        let client = ControlClient::connect(&dir).await.unwrap().unwrap();
+        assert_eq!(client.daemon_build(), "unknown-fake");
+        daemon.await.unwrap();
+    }
+
     /// A starting daemon greets clients before it can serve requests.
     #[tokio::test]
     async fn connects_to_starting_daemon() {
@@ -281,7 +317,8 @@ mod tests {
         let (_ctx, ctx_rx) = watch::channel(None);
         let daemon = tokio::spawn(server.serve(ctx_rx));
 
-        assert!(ControlClient::connect(&dir).await.unwrap().is_some());
+        let client = ControlClient::connect(&dir).await.unwrap().unwrap();
+        assert_eq!(client.daemon_build(), BUILD);
         daemon.abort();
     }
 
