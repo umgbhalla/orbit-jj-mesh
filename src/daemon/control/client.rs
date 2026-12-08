@@ -148,11 +148,16 @@ pub fn query_status_blocking(dir: &ConfigDir) -> Result<Status> {
 /// Like [`query_status_blocking`], also returning the build of the daemon
 /// that answered (see [`ControlClient::daemon_build`]). Blocking.
 pub fn query_status_with_build_blocking(dir: &ConfigDir) -> Result<(Status, String)> {
-    block_on(async {
-        let mut client = ControlClient::connect_required(dir).await?;
-        let status = status(&mut client, CLIENT_TIMEOUT).await?;
-        Ok((status, client.build))
-    })
+    block_on(status_with_build(dir))
+}
+
+/// The status of the daemon serving this configuration and the build it
+/// greeted with, both read from one connection so that they describe the
+/// same daemon.
+async fn status_with_build(dir: &ConfigDir) -> Result<(Status, String)> {
+    let mut client = ControlClient::connect_required(dir).await?;
+    let status = status(&mut client, CLIENT_TIMEOUT).await?;
+    Ok((status, client.build))
 }
 
 /// Like [`query_status_blocking`], waiting up to `limit` for the answer;
@@ -305,6 +310,43 @@ mod tests {
 
         let client = ControlClient::connect(&dir).await.unwrap().unwrap();
         assert_eq!(client.daemon_build(), "unknown-fake");
+        daemon.await.unwrap();
+    }
+
+    /// The build returned with the status is the one the daemon that
+    /// answered greeted with, not this CLI's own.
+    #[tokio::test]
+    async fn status_comes_with_the_daemon_build() {
+        let (_tmp, dir, listener) = fake_daemon();
+        let daemon = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            write_message(&mut stream, &"unknown-fake", MAX_BUILD_SIZE)
+                .await
+                .unwrap();
+            let request: Request = read_message(&mut stream, MAX_MESSAGE_SIZE).await.unwrap();
+            assert!(matches!(request, Request::Status), "{request:?}");
+            let status = Status {
+                name: "laptop".to_owned(),
+                server: false,
+                endpoint: iroh::SecretKey::from_bytes(&[1; 32]).public(),
+                uptime_secs: 7,
+                jj_version: None,
+                peers: Vec::new(),
+                repos: Vec::new(),
+                available: Vec::new(),
+                holders: std::collections::BTreeMap::new(),
+                conflicts: Vec::new(),
+                peer_reports: Vec::new(),
+            };
+            write_message(&mut stream, &Response::Status(status), MAX_MESSAGE_SIZE)
+                .await
+                .unwrap();
+        });
+
+        let (status, build) = status_with_build(&dir).await.unwrap();
+        assert_eq!(status.name, "laptop");
+        assert_eq!(build, "unknown-fake");
+        assert_ne!(build, BUILD);
         daemon.await.unwrap();
     }
 

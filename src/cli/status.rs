@@ -63,15 +63,23 @@ struct StatusDocument<'a> {
     status: &'a Status,
 }
 
+impl<'a> StatusDocument<'a> {
+    /// The document for the `status` of a daemon that greeted with
+    /// `daemon_build`.
+    fn new(status: &'a Status, daemon_build: &'a str) -> Self {
+        StatusDocument {
+            version: env!("CARGO_PKG_VERSION"),
+            build: daemon_build,
+            status,
+        }
+    }
+}
+
 /// Runs the `status` command.
 pub fn run(args: &StatusArgs, dir: &ConfigDir) -> Result<()> {
     if args.json {
         let (status, build) = control::query_status_with_build_blocking(dir)?;
-        let document = StatusDocument {
-            version: env!("CARGO_PKG_VERSION"),
-            build: &build,
-            status: &status,
-        };
+        let document = StatusDocument::new(&status, &build);
         println!("{}", serde_json::to_string_pretty(&document)?);
         return Ok(());
     }
@@ -523,15 +531,12 @@ mod tests {
             conflicts: Vec::new(),
             peer_reports: Vec::new(),
         };
-        let document = StatusDocument {
-            version: "1.2.3",
-            build: "abc1234",
-            status: &status,
-        };
+        // A build no binary carries: the document names the daemon's.
+        let document = StatusDocument::new(&status, "unknown-daemon");
 
         let json = serde_json::to_value(&document).unwrap();
-        assert_eq!(json["version"], "1.2.3");
-        assert_eq!(json["build"], "abc1234");
+        assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(json["build"], "unknown-daemon");
         assert_eq!(json["name"], "laptop");
         assert_eq!(json["endpoint"], me.to_string());
         assert_eq!(me.to_string().len(), 64, "the full id, in hex");
