@@ -27,6 +27,8 @@ pub enum EndpointOptions {
     /// The n0 defaults: public relays with pkarr/DNS discovery, verifying
     /// their TLS certificates against the system CA store. Relays must speak
     /// protocol v3, whose handshake can't be replayed to another relay.
+    /// N0 uses public address lookup without mDNS. Direct QUIC can still
+    /// use tailnet and public addresses with gateway probing disabled.
     #[default]
     Production,
     /// Hermetic mode for tests: no relays, no external discovery. The bound
@@ -61,6 +63,7 @@ pub async fn bind_endpoint(
     match options {
         EndpointOptions::Production => {
             let endpoint = Endpoint::builder(presets::N0)
+                .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
                 .ca_tls_config(CaTlsConfig::system())
                 .min_relay_protocol_version(RelayProtocolVersion::V3)
                 .secret_key(key.secret().clone())
