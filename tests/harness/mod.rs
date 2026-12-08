@@ -55,6 +55,18 @@ impl TestMesh {
     /// Runs the `jj-mesh` CLI of `machine` with `args` from the scratch
     /// dir, failing on error. Returns what it printed on stdout.
     pub async fn cli(&self, machine: &Machine, args: &[&str]) -> String {
+        let out = self.cli_output(machine, args).await;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// Runs the `jj-mesh` CLI of `machine` with `args` from the scratch
+    /// dir, returning its exit status and output.
+    pub async fn cli_output(&self, machine: &Machine, args: &[&str]) -> std::process::Output {
         let mut cli = std::process::Command::new(env!("CARGO_BIN_EXE_jj-mesh"));
         self.jj
             .env(&mut cli)
@@ -63,15 +75,9 @@ impl TestMesh {
             .arg(machine.config.path())
             .args(args);
         #[expect(clippy::disallowed_methods, reason = "no span to keep in tests")]
-        let out = tokio::task::spawn_blocking(move || cli.output().unwrap())
+        tokio::task::spawn_blocking(move || cli.output().unwrap())
             .await
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap()
+            .unwrap()
     }
 
     /// Starts a fresh machine: a tempdir config with a running daemon.
@@ -305,6 +311,29 @@ impl Machine {
             })
             .await;
         assert!(matches!(added, Response::RepoAdded), "{added:?}");
+    }
+
+    /// Asks whether the operation `op` is stored in the repo `repo` here,
+    /// as `jj-mesh repo has-op` would.
+    pub async fn has_op(&self, repo: &str, op: &str) -> Result<bool> {
+        let request = Request::HasOp {
+            repo: repo.to_owned(),
+            op: op.to_owned(),
+        };
+        match self.try_request(&request).await? {
+            Response::HasOp(stored) => Ok(stored),
+            other => panic!("{}: unexpected response {other:?}", self.name),
+        }
+    }
+
+    /// Waits until the operation `op` is stored in the repo `repo` here.
+    pub async fn wait_op(&self, repo: &str, op: &str) {
+        poll(async || match self.has_op(repo, op).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!("{}: timed out waiting for {op}", self.name)),
+            Err(err) => Err(format!("{}: {err:#}", self.name)),
+        })
+        .await;
     }
 
     /// Waits until the peer named `peer` has an established connection.

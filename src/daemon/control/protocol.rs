@@ -25,7 +25,8 @@ pub(super) const MAX_MESSAGE_SIZE: u32 = crate::net::wire::MAX_FRAME_SIZE;
 /// Time budget for the quick parts of an exchange (request, status answer).
 pub const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Time budget the CLI grants quick mutating requests (add, remove, rename).
+/// Time budget the CLI grants quick mutating requests (add, remove, rename)
+/// and the ones reading a repo (has-op).
 pub const MUTATE_WAIT: Duration = Duration::from_secs(10);
 
 /// How long an issued pairing ticket stays valid. Kept here because the
@@ -123,6 +124,18 @@ pub enum Request {
     /// published when the merge would be destructive. Answered like
     /// [`Request::CloneRepo`].
     ImportRepo { name: String, path: PathBuf },
+    /// Tell whether the operation `op` is in the op store of the registered
+    /// repo `repo`, e.g. to learn that an operation made on another machine
+    /// arrived here. Answered with [`Response::HasOp`] or
+    /// [`Response::Error`].
+    ///
+    /// `op` is a full hex operation id, its digits in either case: this is
+    /// a machine interface, and a prefix is an error, as is a repo not
+    /// registered on this machine. An absent operation is not an error.
+    /// Stored does not mean published: a synced operation is stored
+    /// shortly before it becomes an op head or an ancestor of one. The
+    /// root operation counts as stored.
+    HasOp { repo: String, op: String },
 }
 
 /// A daemon answer to a [`Request`].
@@ -189,6 +202,8 @@ pub enum Response {
         error: String,
         hint: String,
     },
+    /// Whether the operation is in the op store of the repo.
+    HasOp(bool),
 }
 
 impl Response {
@@ -443,3 +458,45 @@ pub(super) const BUILD: &str = env!("JJ_MESH_COMMIT");
 
 /// Size bound of the [`BUILD`] greeting.
 pub(super) const MAX_BUILD_SIZE: u32 = 256;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The variants appended last keep their position on the wire: a CLI
+    /// and a daemon of compatible builds must agree on them. The ones they
+    /// were appended after are pinned too, so that a variant inserted
+    /// before them is caught.
+    #[test]
+    fn appended_variants_keep_their_position() {
+        let request = Request::ImportRepo {
+            name: "n".to_owned(),
+            path: PathBuf::from("p"),
+        };
+        assert_eq!(
+            postcard::to_stdvec(&request).unwrap(),
+            [14, 1, b'n', 1, b'p'],
+        );
+        let response = Response::HintedError {
+            error: "e".to_owned(),
+            hint: "h".to_owned(),
+        };
+        assert_eq!(
+            postcard::to_stdvec(&response).unwrap(),
+            [18, 1, b'e', 1, b'h'],
+        );
+
+        let request = Request::HasOp {
+            repo: "r".to_owned(),
+            op: "ab".to_owned(),
+        };
+        assert_eq!(
+            postcard::to_stdvec(&request).unwrap(),
+            [15, 1, b'r', 2, b'a', b'b'],
+        );
+        assert_eq!(
+            postcard::to_stdvec(&Response::HasOp(true)).unwrap(),
+            [19, 1]
+        );
+    }
+}
