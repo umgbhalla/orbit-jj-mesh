@@ -19,7 +19,7 @@
 //! read again every time it is needed, so a new roster applies without
 //! restarting the daemon. Without the file there is no gate; a roster
 //! that cannot be read or parsed admits nobody, as a damaged roster must
-//! not open the mesh.
+//! not open the mesh. That includes a symlink whose target is missing.
 
 use std::{collections::BTreeSet, fs, io};
 
@@ -74,13 +74,19 @@ impl Roster {
     /// when the file does not exist. Callers treat an error as
     /// [`closed`].
     ///
+    /// A symlink whose target is missing is an error, not a missing
+    /// roster: something meant a roster to be there, so losing its target
+    /// must not open the mesh.
+    ///
     /// [`open`]: Self::open
     /// [`closed`]: Self::closed
     pub fn load(dir: &ConfigDir) -> Result<Self> {
         let path = dir.roster_file();
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::open()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
+                return Ok(Self::open());
+            }
             Err(err) => {
                 return Err(err).with_context(|| format!("cannot read {}", path.display()));
             }
@@ -97,6 +103,11 @@ impl Roster {
             file.version,
         );
         Ok(Self::listing(file.peers))
+    }
+
+    /// Whether there is no roster, so nothing is gated.
+    pub const fn is_open(&self) -> bool {
+        self.listed.is_none()
     }
 
     /// Whether `endpoint` may be admitted.
@@ -120,6 +131,7 @@ mod tests {
 
         let roster = Roster::load(&dir).unwrap();
         assert_eq!(roster, Roster::open());
+        assert!(roster.is_open());
         assert!(roster.admits(&SecretKey::generate().public()));
     }
 
@@ -142,6 +154,28 @@ mod tests {
         fs::write(dir.roster_file(), r#"{ "version": 1, "peers": [] }"#).unwrap();
         assert_eq!(Roster::load(&dir).unwrap(), Roster::closed());
         assert!(!Roster::closed().admits(&listed));
+    }
+
+    /// A roster published through a symlink fails closed when its target
+    /// is missing, and so does anything else that is not a readable file.
+    #[test]
+    fn unreadable_rosters_are_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = ConfigDir::new(Some(tmp.path().to_owned())).unwrap();
+        let endpoint = SecretKey::generate().public();
+        let target = tmp.path().join("published.json");
+
+        std::os::unix::fs::symlink(&target, dir.roster_file()).unwrap();
+        assert!(Roster::load(&dir).is_err());
+
+        // The symlink is followed once its target exists.
+        let json = format!(r#"{{ "version": 1, "peers": ["{endpoint}"] }}"#);
+        fs::write(&target, json).unwrap();
+        assert_eq!(Roster::load(&dir).unwrap(), Roster::listing([endpoint]));
+
+        fs::remove_file(dir.roster_file()).unwrap();
+        fs::create_dir(dir.roster_file()).unwrap();
+        assert!(Roster::load(&dir).is_err());
     }
 
     #[test]
