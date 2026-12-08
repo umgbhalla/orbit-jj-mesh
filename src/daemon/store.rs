@@ -7,6 +7,7 @@
 
 use std::{
     collections::BTreeSet,
+    mem,
     sync::{Arc, Mutex},
 };
 
@@ -168,48 +169,86 @@ impl MeshStore {
 
 /// Refused endpoints remembered so each is logged once. Paired peers are
 /// trusted, but one gossiping endless endpoints must not grow this
-/// without bound: past the cap, refusals are no longer logged.
+/// without bound: past the cap, refusals are no longer logged, which is
+/// itself logged.
 const MAX_LOGGED_REFUSALS: usize = 1024;
+
+/// What a read of the roster found.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum RosterState {
+    /// No roster: nothing is gated.
+    #[default]
+    Absent,
+    /// A roster gates admissions.
+    InEffect,
+    /// The roster could not be read, for this reason: nobody is admitted.
+    Unreadable(String),
+}
 
 /// Reads the roster for the store, logging what it gates without
 /// repeating itself: memberships arrive on every change anywhere in the
 /// mesh and every few minutes, each carrying the same refused machines.
 #[derive(Debug, Default)]
 struct RosterGate {
-    /// Why the roster could not be read last time, if it could not.
-    unreadable: Option<String>,
+    /// What the last read found, to log the gate turning on and off. A
+    /// daemon starts as without a roster, so one that is there from the
+    /// start is logged on the first read.
+    state: RosterState,
     /// The refused endpoints already logged.
     logged: BTreeSet<EndpointId>,
+    /// Whether `logged` is full and that has been logged.
+    saturated: bool,
 }
 
 impl RosterGate {
-    /// Reads the roster. One that cannot be read admits nobody, which is
-    /// warned about once per distinct failure.
+    /// Reads the roster. One that cannot be read admits nobody. Each
+    /// change of what gates admissions is logged once: a roster taking
+    /// effect, its removal, and every distinct failure to read it.
     fn read(&mut self, dir: &ConfigDir) -> Roster {
-        match Roster::load(dir) {
-            Ok(roster) => {
-                if self.unreadable.take().is_some() {
-                    info!("roster readable again");
+        let (roster, state) = match Roster::load(dir) {
+            Ok(roster) if roster.is_open() => (roster, RosterState::Absent),
+            Ok(roster) => (roster, RosterState::InEffect),
+            Err(err) => (
+                Roster::closed(),
+                RosterState::Unreadable(format!("{err:#}")),
+            ),
+        };
+
+        if state != self.state {
+            match &state {
+                RosterState::Absent => {
+                    info!("roster removed; adopting every peer learned by gossip again");
                 }
-                roster
-            }
-            Err(err) => {
-                let error = format!("{err:#}");
-                if self.unreadable.as_ref() != Some(&error) {
+                RosterState::InEffect => {
+                    info!("roster in effect; only adopting the peers learned by gossip it lists");
+                }
+                RosterState::Unreadable(error) => {
                     warn!(%error, "cannot read the roster; admitting no new peer until it is fixed");
-                    self.unreadable = Some(error);
                 }
-                Roster::closed()
             }
+            self.state = state;
         }
+        roster
     }
 
-    /// Logs the endpoints the roster refused, once each.
+    /// Logs the endpoints the roster refused, once each, and once that
+    /// there are too many to keep logging them.
     fn log_refused(&mut self, refused: Vec<EndpointId>) {
         for endpoint in refused {
-            if self.logged.len() < MAX_LOGGED_REFUSALS && self.logged.insert(endpoint) {
-                info!(%endpoint, "ignoring a peer learned by gossip: the roster does not list it");
+            if self.logged.contains(&endpoint) {
+                continue;
             }
+            if self.logged.len() >= MAX_LOGGED_REFUSALS {
+                if !mem::replace(&mut self.saturated, true) {
+                    warn!(
+                        limit = MAX_LOGGED_REFUSALS,
+                        "too many peers refused by the roster; further refusals are not logged"
+                    );
+                }
+                continue;
+            }
+            self.logged.insert(endpoint);
+            info!(%endpoint, "ignoring a peer learned by gossip: the roster does not list it");
         }
     }
 
@@ -218,5 +257,69 @@ impl RosterGate {
     fn forget_admitted(&mut self, state: &MeshState) {
         self.logged
             .retain(|endpoint| state.peer_name(endpoint).is_none());
+        if self.logged.len() < MAX_LOGGED_REFUSALS {
+            self.saturated = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use iroh::SecretKey;
+
+    use super::*;
+
+    /// The gate follows the roster through every state, so each change
+    /// is logged: a removed roster is no gate, not a readable one.
+    #[test]
+    fn gate_tracks_the_roster() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = ConfigDir::new(Some(tmp.path().to_owned())).unwrap();
+        let mut gate = RosterGate::default();
+
+        assert!(gate.read(&dir).is_open());
+        assert_eq!(gate.state, RosterState::Absent);
+
+        fs::write(dir.roster_file(), r#"{ "version": 1, "peers": [] }"#).unwrap();
+        assert_eq!(gate.read(&dir), Roster::closed());
+        assert_eq!(gate.state, RosterState::InEffect);
+
+        fs::write(dir.roster_file(), "{").unwrap();
+        assert_eq!(gate.read(&dir), Roster::closed());
+        assert!(matches!(gate.state, RosterState::Unreadable(_)));
+
+        fs::remove_file(dir.roster_file()).unwrap();
+        assert!(gate.read(&dir).is_open());
+        assert_eq!(gate.state, RosterState::Absent);
+    }
+
+    /// Refusals are remembered up to the cap, past which the gate only
+    /// records that it stopped logging them.
+    #[test]
+    fn logged_refusals_are_bounded() {
+        let endpoint = || SecretKey::generate().public();
+        let mut gate = RosterGate::default();
+
+        let refused: Vec<_> = (0..MAX_LOGGED_REFUSALS).map(|_| endpoint()).collect();
+        gate.log_refused(refused.clone());
+        assert_eq!(gate.logged.len(), MAX_LOGGED_REFUSALS);
+        assert!(!gate.saturated);
+
+        // Known refusals do not count against the cap; a new one does.
+        gate.log_refused(refused);
+        assert!(!gate.saturated);
+        gate.log_refused(vec![endpoint()]);
+        assert_eq!(gate.logged.len(), MAX_LOGGED_REFUSALS);
+        assert!(gate.saturated);
+
+        // Room is made when a refused machine becomes a peer.
+        let mut state = MeshState::default();
+        let admitted = *gate.logged.first().unwrap();
+        state.add_peer(admitted, "peer".to_owned()).unwrap();
+        gate.forget_admitted(&state);
+        assert!(!gate.saturated);
+        assert!(!gate.logged.contains(&admitted));
     }
 }
