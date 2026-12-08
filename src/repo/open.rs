@@ -137,7 +137,8 @@ impl OpenRepo {
         Ok(matches!(resolution, PrefixResolution::SingleMatch(_)))
     }
 
-    /// Parses a full hex operation id, as `jj op log -T id` prints it.
+    /// Parses a full hex operation id, as `jj op log -T id` prints it. The
+    /// hex digits are read in either case, as jj does.
     ///
     /// Prefixes are refused, even unique ones: a caller holding a prefix
     /// cannot tell which operation it asks about once another one shares
@@ -724,6 +725,9 @@ mod tests {
         // Only full hex ids parse.
         let hex = heads[0].hex();
         assert_eq!(repo.parse_operation_id(&hex).unwrap(), heads[0]);
+        // In either case: both spellings name the same operation.
+        let upper = hex.to_uppercase();
+        assert_eq!(repo.parse_operation_id(&upper).unwrap(), heads[0]);
         for bad in [
             "",
             "xyz",

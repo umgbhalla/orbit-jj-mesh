@@ -35,6 +35,8 @@ async fn tells_stored_operations_from_absent_ones() {
     assert!(a.has_op("proj", &first).await.unwrap());
     assert!(a.has_op("proj", ROOT_OP).await.unwrap());
     assert!(!a.has_op("proj", &absent_op()).await.unwrap());
+    // The hex digits are read in either case.
+    assert!(a.has_op("proj", &first.to_uppercase()).await.unwrap());
     // The repo is also selected by its id.
     let id = a.status().await.repos[0].id.to_string();
     assert!(a.has_op(&id, &first).await.unwrap());

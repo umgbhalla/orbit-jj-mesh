@@ -129,11 +129,12 @@ pub enum Request {
     /// arrived here. Answered with [`Response::HasOp`] or
     /// [`Response::Error`].
     ///
-    /// `op` is a full hex operation id: this is a machine interface, and a
-    /// prefix is an error, as is a repo not registered on this machine. An
-    /// absent operation is not an error. Stored does not mean published:
-    /// a synced operation is stored shortly before it becomes an op head
-    /// or an ancestor of one. The root operation counts as stored.
+    /// `op` is a full hex operation id, its digits in either case: this is
+    /// a machine interface, and a prefix is an error, as is a repo not
+    /// registered on this machine. An absent operation is not an error.
+    /// Stored does not mean published: a synced operation is stored
+    /// shortly before it becomes an op head or an ancestor of one. The
+    /// root operation counts as stored.
     HasOp { repo: String, op: String },
 }
 
