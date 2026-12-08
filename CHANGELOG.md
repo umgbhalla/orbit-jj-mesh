@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `jj-mesh peer id` prints this machine's id, the key the other machines list it under. It reads the
-  machine key without the daemon and writes nothing.
+  machine key without the daemon and never generates one.
 - `jj-mesh peer list` lists the paired machines with their ids; `--json` prints the daemon's state of
   each peer.
 - `jj-mesh status --json` prints the daemon's full state as JSON, for scripts: this machine's name
