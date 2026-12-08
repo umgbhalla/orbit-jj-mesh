@@ -464,9 +464,28 @@ mod tests {
     use super::*;
 
     /// The variants appended last keep their position on the wire: a CLI
-    /// and a daemon of compatible builds must agree on them.
+    /// and a daemon of compatible builds must agree on them. The ones they
+    /// were appended after are pinned too, so that a variant inserted
+    /// before them is caught.
     #[test]
     fn appended_variants_keep_their_position() {
+        let request = Request::ImportRepo {
+            name: "n".to_owned(),
+            path: PathBuf::from("p"),
+        };
+        assert_eq!(
+            postcard::to_stdvec(&request).unwrap(),
+            [14, 1, b'n', 1, b'p'],
+        );
+        let response = Response::HintedError {
+            error: "e".to_owned(),
+            hint: "h".to_owned(),
+        };
+        assert_eq!(
+            postcard::to_stdvec(&response).unwrap(),
+            [18, 1, b'e', 1, b'h'],
+        );
+
         let request = Request::HasOp {
             repo: "r".to_owned(),
             op: "ab".to_owned(),
