@@ -17,7 +17,7 @@ use std::{
 };
 
 use anyhow::Result;
-use iroh::address_lookup::MemoryLookup;
+use iroh::{EndpointId, address_lookup::MemoryLookup};
 use jj_mesh::{
     config::{ConfigDir, MeshState},
     daemon::{
@@ -53,7 +53,7 @@ impl TestMesh {
     }
 
     /// Runs the `jj-mesh` CLI of `machine` with `args` from the scratch
-    /// dir, failing on error. Returns what it printed on stdout.
+    /// dir, failing on error. Returns what it printed, on either stream.
     pub async fn cli(&self, machine: &Machine, args: &[&str]) -> String {
         let out = self.cli_output(machine, args).await;
         assert!(
@@ -61,7 +61,7 @@ impl TestMesh {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        String::from_utf8(out.stdout).unwrap()
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
     }
 
     /// Runs the `jj-mesh` CLI of `machine` with `args` from the scratch
@@ -226,6 +226,20 @@ impl Machine {
         .await;
     }
 
+    /// This machine's endpoint id.
+    pub async fn endpoint(&self) -> EndpointId {
+        self.status().await.endpoint
+    }
+
+    /// Writes `text` as this machine's `roster.json`, replacing it
+    /// atomically as the tool managing a roster must. The daemon may be
+    /// running: it reads the roster whenever it needs it.
+    pub fn write_roster(&self, text: &str) {
+        let tmp = self.config.path().join("roster.json.tmp");
+        std::fs::write(&tmp, text).unwrap();
+        std::fs::rename(&tmp, self.config_dir().roster_file()).unwrap();
+    }
+
     /// Renames this machine, as `jj-mesh peer rename` would.
     pub async fn rename(&self, name: &str) {
         let response = self
@@ -300,6 +314,31 @@ impl Machine {
     pub async fn pair_with(&self, other: &Machine) {
         let ticket = self.host_pairing().await;
         other.join_pairing(ticket).await;
+    }
+
+    /// Attempts to add the machine `endpoint` as a peer from its id, as
+    /// `jj-mesh peer add --id` would, returning the name it is held under.
+    pub async fn try_add_peer_by_id(
+        &self,
+        endpoint: EndpointId,
+        name: Option<&str>,
+    ) -> Result<String> {
+        let request = Request::AddPeer {
+            endpoint,
+            name: name.map(str::to_owned),
+        };
+        match self.try_request(&request).await? {
+            Response::Paired { name, .. } => Ok(name),
+            other => panic!("{}: unexpected response {other:?}", self.name),
+        }
+    }
+
+    /// Adds the machine `endpoint` as a peer from its id, returning the
+    /// name it is held under.
+    pub async fn add_peer_by_id(&self, endpoint: EndpointId, name: Option<&str>) -> String {
+        self.try_add_peer_by_id(endpoint, name)
+            .await
+            .unwrap_or_else(|err| panic!("{}: cannot add {endpoint}: {err:#}", self.name))
     }
 
     /// Registers the repo at `path` under `name`, as `jj-mesh repo add` would.
@@ -412,6 +451,11 @@ impl Machine {
             }
         }
     }
+}
+
+/// The text of a `roster.json` listing `peers`.
+pub fn roster(peers: &[EndpointId]) -> String {
+    serde_json::json!({ "version": 1, "peers": peers }).to_string()
 }
 
 /// Pairs `a` (hosting) with `b` (joining) and waits until the persistent

@@ -93,6 +93,12 @@ impl ConfigDir {
         self.path.join("mesh.json")
     }
 
+    /// Path of the optional membership roster (`roster.json`), which
+    /// jj-mesh only reads.
+    pub fn roster_file(&self) -> PathBuf {
+        self.path.join("roster.json")
+    }
+
     /// Path of the daemon control socket.
     ///
     /// Usually `$XDG_RUNTIME_DIR/jj-mesh.sock`; kept inside custom config
