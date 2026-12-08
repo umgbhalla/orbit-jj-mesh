@@ -61,16 +61,18 @@ pub fn run(args: AddArgs, dir: &ConfigDir) -> Result<()> {
 /// Adds the machine `endpoint` as a peer through the daemon, without a
 /// pairing exchange.
 fn add_by_id(dir: &ConfigDir, endpoint: EndpointId, name: Option<String>) -> Result<()> {
-    let request = Request::AddPeer {
-        endpoint,
-        name: name.clone(),
-    };
+    // The daemon answers a peer it already holds like one it adds, so
+    // whether this adds anything is read from its status beforehand.
+    let status = control::query_status_blocking(dir)?;
+    let known = status.peers.iter().any(|peer| peer.endpoint == endpoint);
+
+    let request = Request::AddPeer { endpoint, name };
     let response = control::request_blocking(dir, &request, MUTATE_WAIT)?;
     let Response::Paired { name: held, .. } = response else {
         bail!("unexpected response from the daemon: {response:?}");
     };
 
-    if name.is_some_and(|name| name != held) {
+    if known {
         ui::success(format_args!("Already a peer, as {held}"));
     } else {
         ui::success(format_args!("Added peer {held}"));

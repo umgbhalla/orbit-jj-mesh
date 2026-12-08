@@ -402,10 +402,23 @@ async fn adding_by_id_on_both_sides_connects() {
     // Once B adds A as well they connect, and each learns the name the
     // other announces, whatever it was added under.
     let id = id_a.to_string();
-    mesh.cli(&b, &["peer", "add", "--id", &id, "--name", "desk"])
+    let out = mesh
+        .cli(&b, &["peer", "add", "--id", &id, "--name", "desk"])
         .await;
+    assert!(out.contains("Added peer desk"), "{out}");
     a.wait_peer_connected("machine-b").await;
     b.wait_peer_connected("machine-a").await;
+
+    // The CLI does not announce a peer it already held as added, with or
+    // without a name.
+    for args in [
+        &["peer", "add", "--id", &id][..],
+        &["peer", "add", "--id", &id, "--name", "desk"],
+    ] {
+        let out = mesh.cli(&b, args).await;
+        assert!(out.contains("Already a peer, as machine-a"), "{out}");
+        assert!(!out.contains("Added"), "{out}");
+    }
 
     // Adding a peer already held changes nothing.
     assert_eq!(a.add_peer_by_id(id_b, Some("other")).await, "machine-b");
