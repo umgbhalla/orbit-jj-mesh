@@ -55,6 +55,17 @@ impl TestMesh {
     /// Runs the `jj-mesh` CLI of `machine` with `args` from the scratch
     /// dir, failing on error.
     pub async fn cli(&self, machine: &Machine, args: &[&str]) {
+        let out = self.cli_output(machine, args).await;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// Runs the `jj-mesh` CLI of `machine` with `args` from the scratch
+    /// dir, returning its exit status and output.
+    pub async fn cli_output(&self, machine: &Machine, args: &[&str]) -> std::process::Output {
         let mut cli = std::process::Command::new(env!("CARGO_BIN_EXE_jj-mesh"));
         self.jj
             .env(&mut cli)
@@ -63,14 +74,9 @@ impl TestMesh {
             .arg(machine.config.path())
             .args(args);
         #[expect(clippy::disallowed_methods, reason = "no span to keep in tests")]
-        let out = tokio::task::spawn_blocking(move || cli.output().unwrap())
+        tokio::task::spawn_blocking(move || cli.output().unwrap())
             .await
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+            .unwrap()
     }
 
     /// Starts a fresh machine: a tempdir config with a running daemon.

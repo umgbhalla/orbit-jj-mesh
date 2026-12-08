@@ -4,6 +4,7 @@ mod add;
 mod batch;
 mod clone;
 mod forget;
+mod has_op;
 mod import;
 mod pull;
 mod remove;
@@ -42,6 +43,7 @@ enum RepoCommand {
     Add(add::AddArgs),
     Clone(clone::CloneArgs),
     Forget(forget::ForgetArgs),
+    HasOp(has_op::HasOpArgs),
     Import(import::ImportArgs),
     Remove(remove::RemoveArgs),
     Rename(rename::RenameArgs),
@@ -53,6 +55,7 @@ pub fn run(args: RepoArgs, dir: &ConfigDir) -> Result<()> {
         RepoCommand::Add(args) => add::run(args, dir),
         RepoCommand::Clone(args) => clone::run(args, dir),
         RepoCommand::Forget(args) => forget::run(args, dir),
+        RepoCommand::HasOp(args) => has_op::run(args, dir),
         RepoCommand::Import(args) => import::run(args, dir),
         RepoCommand::Remove(args) => remove::run(args, dir),
         RepoCommand::Rename(args) => rename::run(args, dir),

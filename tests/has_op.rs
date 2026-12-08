@@ -1,4 +1,4 @@
-//! Tests covering the operation presence query of the control socket.
+//! Tests covering the operation presence query (`jj-mesh repo has-op`).
 
 mod harness;
 
@@ -106,4 +106,33 @@ async fn finds_operations_in_bare_repos() {
 
     mesh.jj.commit_file(&dir, "file.txt", "after the pull");
     server.wait_op("proj", &head_op(&mesh, &dir)).await;
+}
+
+/// The command prints the answer and tells it by its exit status.
+#[tokio::test]
+async fn command_reports_through_its_exit_status() {
+    let mesh = TestMesh::new();
+    let a = mesh.machine("machine-a").await;
+    let dir = mesh.jj.init_repo("proj");
+    a.add_repo("proj", &dir).await;
+    let op = head_op(&mesh, &dir);
+
+    let stored = mesh.cli_output(&a, &["repo", "has-op", "proj", &op]).await;
+    assert_eq!(stored.status.code(), Some(0));
+    assert_eq!(stored.stdout, b"true\n");
+
+    let absent = mesh
+        .cli_output(&a, &["repo", "has-op", "proj", &absent_op()])
+        .await;
+    assert_eq!(absent.status.code(), Some(1));
+    assert_eq!(absent.stdout, b"false\n");
+    assert_eq!(absent.stderr, b"");
+
+    let malformed = mesh
+        .cli_output(&a, &["repo", "has-op", "proj", &op[..12]])
+        .await;
+    assert_eq!(malformed.status.code(), Some(1));
+    assert_eq!(malformed.stdout, b"");
+    let stderr = String::from_utf8_lossy(&malformed.stderr);
+    assert!(stderr.contains("not a full operation id"), "{stderr}");
 }

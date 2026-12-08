@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added `jj-mesh repo has-op <repo> <op>` to check whether an operation is stored in a repo on this
+  machine, for instance to wait for one made on another machine. It prints `true` or `false`, and
+  exits with status 1 when the operation is absent.
+
 ## [0.3.2] - 2026-12-06
 
 ### Added

@@ -25,7 +25,8 @@ pub(super) const MAX_MESSAGE_SIZE: u32 = crate::net::wire::MAX_FRAME_SIZE;
 /// Time budget for the quick parts of an exchange (request, status answer).
 pub const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Time budget the CLI grants quick mutating requests (add, remove, rename).
+/// Time budget the CLI grants quick mutating requests (add, remove, rename)
+/// and the ones reading a repo (has-op).
 pub const MUTATE_WAIT: Duration = Duration::from_secs(10);
 
 /// How long an issued pairing ticket stays valid. Kept here because the
