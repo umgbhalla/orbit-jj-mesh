@@ -147,9 +147,9 @@ update-stale = true
 ### Managed membership (optional)
 
 Machines can also be added without a ticket, from their endpoint id, which suits tools that
-provision machines. The endpoint id of a machine is logged when its daemon starts (`daemon started`
-in `jj-mesh logs`). Run it on both machines, each with the id of the other; they connect once both
-did:
+provision machines. `jj-mesh peer id` prints the endpoint id of a machine (as does `jj-mesh
+status --json`). Run the command below on both machines, each with the id of the other; they
+connect once both did:
 
 ```sh
 $ jj-mesh peer add --id <endpoint id> --name <name>

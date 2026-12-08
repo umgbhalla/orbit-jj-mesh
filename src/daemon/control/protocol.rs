@@ -510,5 +510,11 @@ mod tests {
             postcard::to_stdvec(&Response::HasOp(true)).unwrap(),
             [19, 1]
         );
+
+        let request = Request::AddPeer {
+            endpoint: iroh::SecretKey::from_bytes(&[7; 32]).public(),
+            name: None,
+        };
+        assert_eq!(postcard::to_stdvec(&request).unwrap()[0], 16);
     }
 }
