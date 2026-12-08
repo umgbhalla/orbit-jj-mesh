@@ -147,7 +147,8 @@ update-stale = true
 ### Managed membership (optional)
 
 Machines can also be added without a ticket, from their endpoint id, which suits tools that
-provision machines. Run it on both machines, each with the id of the other; they connect once both
+provision machines. The endpoint id of a machine is logged when its daemon starts (`daemon started`
+in `jj-mesh logs`). Run it on both machines, each with the id of the other; they connect once both
 did:
 
 ```sh
@@ -164,9 +165,9 @@ of a machine:
 
 While the file exists, that machine only adopts the machines it learns from its peers whose
 endpoint id is listed, and `jj-mesh peer add --id` refuses the others. Machines it already holds
-stay until removed with `jj-mesh peer remove`, and pairing with a ticket is not restricted. The file is read whenever it is needed, so replace it
-atomically (write a temporary file and rename it); no restart is needed. A roster that cannot be
-parsed admits no new machine.
+stay until removed with `jj-mesh peer remove`, and pairing with a ticket is not restricted. The
+file is read whenever it is needed, so replace it atomically (write a temporary file and rename
+it); no restart is needed. A roster that cannot be read or parsed admits no new machine.
 
 ## How it works
 
