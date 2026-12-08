@@ -5,7 +5,8 @@
 //! narrows that for meshes whose membership is decided elsewhere (a
 //! provisioning tool, a control plane): while the file exists, a machine
 //! this one does not hold yet is only adopted from the gossip when the
-//! roster lists its endpoint id. Pairing with a ticket is an explicit action on both machines
+//! roster lists its endpoint id, and `jj-mesh peer add --id` refuses the
+//! others. Pairing with a ticket is an explicit action on both machines
 //! and is not gated. Peers already held are not evicted when a roster
 //! stops listing them: remove them with `jj-mesh peer remove`.
 //!

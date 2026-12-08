@@ -144,7 +144,15 @@ snapshot-interval = 20
 update-stale = true
 ```
 
-### Restricting membership (optional)
+### Managed membership (optional)
+
+Machines can also be added without a ticket, from their endpoint id, which suits tools that
+provision machines. Run it on both machines, each with the id of the other; they connect once both
+did:
+
+```sh
+$ jj-mesh peer add --id <endpoint id> --name <name>
+```
 
 By default, a machine adopts every machine its peers know. If a tool manages which machines belong
 to your mesh, it can write a `roster.json` in the config directory (`~/.config/jj-mesh` by default)
@@ -155,8 +163,8 @@ of a machine:
 ```
 
 While the file exists, that machine only adopts the machines it learns from its peers whose
-endpoint id is listed. Machines it already holds stay until removed with `jj-mesh peer remove`, and
-pairing with a ticket is not restricted. The file is read whenever it is needed, so replace it
+endpoint id is listed, and `jj-mesh peer add --id` refuses the others. Machines it already holds
+stay until removed with `jj-mesh peer remove`, and pairing with a ticket is not restricted. The file is read whenever it is needed, so replace it
 atomically (write a temporary file and rename it); no restart is needed. A roster that cannot be
 parsed admits no new machine.
 

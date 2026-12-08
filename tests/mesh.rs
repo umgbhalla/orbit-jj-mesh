@@ -371,6 +371,82 @@ async fn roster_gates_gossiped_peers() {
     c.wait("machine-a removed", |s| s.peers.len() == 1).await;
 }
 
+/// Machines that add each other by endpoint id connect and sync without
+/// a pairing exchange, and without a restart. An add on one side alone
+/// connects nothing: the other machine refuses the connection.
+#[tokio::test]
+async fn adding_by_id_on_both_sides_connects() {
+    let mesh = TestMesh::new();
+    let a = mesh.machine("machine-a").await;
+    let b = mesh.machine("machine-b").await;
+    let (id_a, id_b) = (a.endpoint().await, b.endpoint().await);
+
+    // A machine cannot add itself, and names are validated.
+    assert!(a.try_add_peer_by_id(id_a, None).await.is_err());
+    let invalid = a.try_add_peer_by_id(id_b, Some("a\u{200B}b")).await;
+    assert!(invalid.is_err(), "{invalid:?}");
+    assert!(a.status().await.peers.is_empty());
+
+    // A holds B, under a placeholder name, and dials it; B, which does
+    // not hold A, refuses and learns nothing.
+    let placeholder = a.add_peer_by_id(id_b, None).await;
+    assert_eq!(placeholder, id_b.fmt_short().to_string());
+    a.wait("machine-b refusing the connection", |s| {
+        s.peers.iter().any(|peer| {
+            peer.endpoint == id_b && matches!(peer.connection, ConnectionStatus::Backoff { .. })
+        })
+    })
+    .await;
+    assert!(b.status().await.peers.is_empty());
+
+    // Once B adds A as well they connect, and each learns the name the
+    // other announces, whatever it was added under.
+    let id = id_a.to_string();
+    mesh.cli(&b, &["peer", "add", "--id", &id, "--name", "desk"])
+        .await;
+    a.wait_peer_connected("machine-b").await;
+    b.wait_peer_connected("machine-a").await;
+
+    // Adding a peer already held changes nothing.
+    assert_eq!(a.add_peer_by_id(id_b, Some("other")).await, "machine-b");
+    assert_eq!(a.status().await.peers.len(), 1);
+
+    // Repos sync as between paired machines.
+    let (dir_a, dir_b) = add_and_clone(&mesh, &a, &b, "proj").await;
+    mesh.jj.commit_file(&dir_a, "file.txt", "from a");
+    wait_converged(&dir_a, &dir_b).await;
+    assert!(descriptions(&mesh, &dir_b).contains("from a"));
+}
+
+/// With a roster, a machine can only be added by id when it is listed.
+#[tokio::test]
+async fn roster_gates_adding_by_id() {
+    let mesh = TestMesh::new();
+    let a = mesh.machine("machine-a").await;
+    let b = mesh.machine("machine-b").await;
+    let (id_a, id_b) = (a.endpoint().await, b.endpoint().await);
+
+    a.write_roster(&roster(&[]));
+    let err = a.try_add_peer_by_id(id_b, None).await.unwrap_err();
+    assert!(
+        format!("{err}").contains("not listed in the roster"),
+        "{err:#}"
+    );
+    let hint = jj_mesh::hint::of(&err);
+    assert!(
+        hint.is_some_and(|hint| hint.contains("roster.json")),
+        "{hint:?}"
+    );
+    assert!(a.status().await.peers.is_empty());
+
+    // The roster is read on every request: listing B is enough.
+    a.write_roster(&roster(&[id_b]));
+    a.add_peer_by_id(id_b, None).await;
+    b.add_peer_by_id(id_a, None).await;
+    a.wait_peer_connected("machine-b").await;
+    b.wait_peer_connected("machine-a").await;
+}
+
 /// Flips a bit in the ticket's trailing bytes, which hold the secret (the
 /// last field of the encoded ticket), keeping the host address intact.
 fn tamper_secret(ticket: &str) -> String {

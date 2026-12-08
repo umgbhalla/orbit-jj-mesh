@@ -309,6 +309,31 @@ impl Machine {
         other.join_pairing(ticket).await;
     }
 
+    /// Attempts to add the machine `endpoint` as a peer from its id, as
+    /// `jj-mesh peer add --id` would, returning the name it is held under.
+    pub async fn try_add_peer_by_id(
+        &self,
+        endpoint: EndpointId,
+        name: Option<&str>,
+    ) -> Result<String> {
+        let request = Request::AddPeer {
+            endpoint,
+            name: name.map(str::to_owned),
+        };
+        match self.try_request(&request).await? {
+            Response::Paired { name, .. } => Ok(name),
+            other => panic!("{}: unexpected response {other:?}", self.name),
+        }
+    }
+
+    /// Adds the machine `endpoint` as a peer from its id, returning the
+    /// name it is held under.
+    pub async fn add_peer_by_id(&self, endpoint: EndpointId, name: Option<&str>) -> String {
+        self.try_add_peer_by_id(endpoint, name)
+            .await
+            .unwrap_or_else(|err| panic!("{}: cannot add {endpoint}: {err:#}", self.name))
+    }
+
     /// Registers the repo at `path` under `name`, as `jj-mesh repo add` would.
     pub async fn add_repo(&self, name: &str, path: &Path) {
         let added = self

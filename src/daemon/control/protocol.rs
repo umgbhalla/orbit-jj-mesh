@@ -123,6 +123,17 @@ pub enum Request {
     /// published when the merge would be destructive. Answered like
     /// [`Request::CloneRepo`].
     ImportRepo { name: String, path: PathBuf },
+    /// Hold the machine `endpoint` as a peer from its endpoint id alone,
+    /// without a pairing exchange (see `jj-mesh peer add --id`), under
+    /// `name` or a placeholder until it announces its own. The two
+    /// machines connect once each holds the other. Answered with
+    /// [`Response::Paired`], carrying the name the peer is held under
+    /// (its current one when it was already a peer), or
+    /// [`Response::Error`].
+    AddPeer {
+        endpoint: EndpointId,
+        name: Option<String>,
+    },
 }
 
 /// A daemon answer to a [`Request`].
@@ -136,7 +147,8 @@ pub enum Response {
     Status(Status),
     /// The pairing ticket to transmit to the other machine.
     PairTicket(String),
-    /// Pairing succeeded and the peer is saved in the mesh state.
+    /// Pairing succeeded and the peer is saved in the mesh state. Also
+    /// answers [`Request::AddPeer`], which saves a peer without pairing.
     Paired {
         name: String,
         endpoint: EndpointId,

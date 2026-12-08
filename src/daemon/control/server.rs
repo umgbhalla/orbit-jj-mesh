@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use iroh::Endpoint;
+use iroh::{Endpoint, EndpointId};
 use tokio::{
     io::{AsyncRead, AsyncReadExt as _},
     net::{UnixListener, UnixStream},
@@ -74,7 +74,7 @@ impl ControlContext {
         // Peer-related entries are resolved to (and filtered by) the
         // paired name: hub state recorded for a since-unpaired peer can no
         // longer be acted on, and the endpoint is not ours to show.
-        let peer_name = |peer: &iroh::EndpointId| {
+        let peer_name = |peer: &EndpointId| {
             peers
                 .iter()
                 .find(|status| &status.endpoint == peer)
@@ -260,6 +260,9 @@ async fn handle_client(
         Request::ImportRepo { name, path } => {
             pull::pull_repo(&mut stream, &ctx, &name, &path, Mode::Import).await
         }
+        Request::AddPeer { endpoint, name } => {
+            reply(&mut stream, add_peer(&ctx, endpoint, name)).await
+        }
     };
 
     if let Err(err) = served {
@@ -401,6 +404,18 @@ async fn store_repo(ctx: &ControlContext, name: &str) -> Result<Response> {
     let path = ctx.bare.store(&ctx.store, &id).await?;
     info!(repo = %name, "repo moved to a bare repo");
     Ok(Response::RepoStored { path })
+}
+
+/// Registers a peer from its endpoint id alone; the peer set starts
+/// dialing it, and the gossip introduces it to the rest of the mesh, as
+/// for a paired peer. Nothing reaches that machine until it holds this one
+/// too: it refuses the connection before any exchange.
+fn add_peer(ctx: &ControlContext, endpoint: EndpointId, name: Option<String>) -> Result<Response> {
+    let (name, added) = ctx.store.add_peer_by_id(endpoint, name)?;
+    if added {
+        info!(peer = %name, %endpoint, "peer added by endpoint id");
+    }
+    Ok(Response::Paired { name, endpoint })
 }
 
 /// Tombstones a paired peer; the peer set disconnects it immediately and

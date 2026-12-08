@@ -357,6 +357,70 @@ impl MeshState {
         Ok(())
     }
 
+    /// Registers the machine `endpoint` as a peer from its id alone, with
+    /// no pairing exchange, and returns the name it is held under. `local`
+    /// is this machine's own endpoint.
+    ///
+    /// This is one half of an agreement: the two machines only connect
+    /// once each holds the other, as connections from endpoints that are
+    /// not peers are refused. Adding a peer already held changes nothing
+    /// and answers its current name. Like any other admission that is not
+    /// a ticket pairing, it is refused when the `roster` does not admit
+    /// the endpoint.
+    ///
+    /// Without a `name` the peer is held under a placeholder derived from
+    /// its id. Either is provisional: the record is an ordinary one (see
+    /// [`Self::add_peer`]), so the machine's own record replaces it as
+    /// soon as the two exchange memberships, as it outranks any copy
+    /// carrying another name (see [`Machine::observe`]).
+    pub fn add_peer_by_id(
+        &mut self,
+        endpoint: EndpointId,
+        name: Option<String>,
+        local: &EndpointId,
+        roster: &Roster,
+    ) -> Result<String> {
+        if let Some(name) = &name {
+            validate_name("peer", name)?;
+        }
+        ensure!(
+            endpoint != *local,
+            "endpoint {endpoint} is this machine: it cannot be its own peer"
+        );
+        if let Some(existing) = self.peer_name(&endpoint) {
+            return Ok(existing.to_owned());
+        }
+        ensure!(
+            roster.admits(&endpoint),
+            hinted(
+                format!("endpoint {endpoint} is not listed in the roster"),
+                "List it in `roster.json`, in the config directory, before adding it"
+            )
+        );
+
+        let name = name.unwrap_or_else(|| self.placeholder_name(&endpoint));
+        self.add_peer(endpoint, name.clone())?;
+        Ok(name)
+    }
+
+    /// The name a peer added by id is held under until it announces its
+    /// own: its short endpoint id, suffixed when a machine of the mesh
+    /// already carries that name, so the placeholder designates one
+    /// machine.
+    fn placeholder_name(&self, endpoint: &EndpointId) -> String {
+        let taken = |name: &str| {
+            name == self.machine.name || self.alive_peers().any(|(_, held)| held == name)
+        };
+        let short = endpoint.fmt_short().to_string();
+        if !taken(&short) {
+            return short;
+        }
+        (2..=u32::MAX)
+            .map(|n| format!("{short}-{n}"))
+            .find(|name| !taken(name))
+            .expect("fewer peers than suffixes")
+    }
+
     /// Renames this machine; the bumped version propagates the rename
     /// through the gossip.
     pub fn rename_machine(&mut self, name: String) -> Result<()> {
@@ -1007,6 +1071,101 @@ mod tests {
         let merged = state.merge_membership(&about_us, &local, &Roster::closed());
         assert_eq!(state.machine, Machine::new("desk", 6));
         assert_eq!(merged, Merged::default());
+    }
+
+    #[test]
+    fn adding_by_id_holds_a_provisional_record() {
+        let (id_a, id_b) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        let open = Roster::open();
+        let mut a = MeshState::default();
+        a.rename_machine("machine-a".to_owned()).unwrap();
+        let mut b = MeshState::default();
+        b.rename_machine("machine-b".to_owned()).unwrap();
+        b.set_server(true).unwrap();
+
+        // This machine cannot be its own peer, and names are validated.
+        assert!(a.add_peer_by_id(id_a, None, &id_a, &open).is_err());
+        let invalid = Some("a\u{200B}b".to_owned());
+        assert!(a.add_peer_by_id(id_b, invalid, &id_a, &open).is_err());
+        assert!(a.peers.is_empty());
+
+        // Without a name the peer is held under its short id; adding it
+        // again changes nothing and answers the held name.
+        let placeholder = a.add_peer_by_id(id_b, None, &id_a, &open).unwrap();
+        assert_eq!(placeholder, id_b.fmt_short().to_string());
+        assert_eq!(a.peer_name(&id_b), Some(placeholder.as_str()));
+        let before = a.clone();
+        let again = a.add_peer_by_id(id_b, Some("other".to_owned()), &id_a, &open);
+        assert_eq!(again.unwrap(), placeholder);
+        assert_eq!(a, before);
+
+        // The peer's own record replaces the placeholder once the two
+        // exchange memberships: it outranks the copy under another name.
+        b.add_peer_by_id(id_a, Some("desk".to_owned()), &id_b, &open)
+            .unwrap();
+        b.merge_membership(&a.membership(id_a), &id_b, &open);
+        a.merge_membership(&b.membership(id_b), &id_a, &open);
+        b.merge_membership(&a.membership(id_a), &id_b, &open);
+        assert_eq!(a.peer_name(&id_b), Some("machine-b"));
+        assert!(a.peers[&id_b].is_server());
+        assert_eq!(b.peer_name(&id_a), Some("machine-a"));
+        assert_eq!(a.membership(id_a).peers, b.membership(id_b).peers);
+
+        // A removed peer can be added again: the new record outranks the
+        // tombstone, here and on the machines that hold it.
+        a.remove_peer("machine-b").unwrap();
+        let tombstone = a.peers[&id_b].clone();
+        a.add_peer_by_id(id_b, Some("back".to_owned()), &id_a, &open)
+            .unwrap();
+        assert_eq!(a.peer_name(&id_b), Some("back"));
+        assert!(a.peers[&id_b].outranks(&tombstone));
+    }
+
+    #[test]
+    fn placeholder_names_designate_one_machine() {
+        let local = SecretKey::generate().public();
+        let endpoint = SecretKey::generate().public();
+        let short = endpoint.fmt_short().to_string();
+        let open = Roster::open();
+
+        let mut state = MeshState::default();
+        state.rename_machine(short.clone()).unwrap();
+        let other = SecretKey::generate().public();
+        state.add_peer(other, format!("{short}-2")).unwrap();
+
+        let name = state.add_peer_by_id(endpoint, None, &local, &open).unwrap();
+        assert_eq!(name, format!("{short}-3"));
+    }
+
+    /// Adding by id is an admission: a roster must list the endpoint.
+    #[test]
+    fn roster_gates_adding_by_id() {
+        let local = SecretKey::generate().public();
+        let endpoint = SecretKey::generate().public();
+        let mut state = MeshState::default();
+
+        for roster in [Roster::closed(), Roster::listing([local])] {
+            let err = state
+                .add_peer_by_id(endpoint, None, &local, &roster)
+                .unwrap_err();
+            let hint = crate::hint::of(&err);
+            assert!(
+                hint.is_some_and(|hint| hint.contains("roster.json")),
+                "{err:#}"
+            );
+            assert!(state.peers.is_empty());
+        }
+
+        let roster = Roster::listing([endpoint]);
+        state
+            .add_peer_by_id(endpoint, Some("laptop".to_owned()), &local, &roster)
+            .unwrap();
+        // A peer already held is answered whatever the roster says.
+        let again = state.add_peer_by_id(endpoint, None, &local, &Roster::closed());
+        assert_eq!(again.unwrap(), "laptop");
     }
 
     #[test]

@@ -115,6 +115,26 @@ impl MeshStore {
         })
     }
 
+    /// Registers `endpoint` as a peer from its id alone (see
+    /// [`MeshState::add_peer_by_id`]), returning the name it is held under
+    /// and whether it was added just now. The peer set starts dialing it
+    /// as part of the update; the connection only establishes once that
+    /// machine holds this one too.
+    pub fn add_peer_by_id(
+        &self,
+        endpoint: EndpointId,
+        name: Option<String>,
+    ) -> Result<(String, bool)> {
+        let mut gate = self.roster.lock().unwrap();
+        let roster = gate.read(&self.dir);
+        self.update(|state| {
+            let held = state.peer_name(&endpoint).is_some();
+            let name = state.add_peer_by_id(endpoint, name, &self.local, &roster)?;
+            gate.forget_admitted(state);
+            Ok((name, !held))
+        })
+    }
+
     /// Mutates the state: persists the change to `mesh.json`, aligns the
     /// peer and repo sets and the bare repos with it, and broadcasts the
     /// membership if it changed. Nothing is committed (in memory or on
