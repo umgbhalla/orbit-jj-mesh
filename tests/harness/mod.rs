@@ -53,8 +53,8 @@ impl TestMesh {
     }
 
     /// Runs the `jj-mesh` CLI of `machine` with `args` from the scratch
-    /// dir, failing on error.
-    pub async fn cli(&self, machine: &Machine, args: &[&str]) {
+    /// dir, failing on error. Returns what it printed on stdout.
+    pub async fn cli(&self, machine: &Machine, args: &[&str]) -> String {
         let mut cli = std::process::Command::new(env!("CARGO_BIN_EXE_jj-mesh"));
         self.jj
             .env(&mut cli)
@@ -71,6 +71,7 @@ impl TestMesh {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        String::from_utf8(out.stdout).unwrap()
     }
 
     /// Starts a fresh machine: a tempdir config with a running daemon.
