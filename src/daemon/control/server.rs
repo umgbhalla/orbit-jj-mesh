@@ -408,7 +408,9 @@ async fn store_repo(ctx: &ControlContext, name: &str) -> Result<Response> {
 /// Tells whether an operation is in the op store of a registered repo,
 /// bare or not. The stores are opened for each request, on a blocking
 /// thread, instead of asking the repo's task: the answer then never lags
-/// behind a sync, and does not depend on the state of the watch.
+/// behind a sync, and does not depend on the state of the watch. Only
+/// the registered path is opened, never a parent: a repo that is gone is
+/// an error, not an answer about the repo containing its directory.
 async fn has_op(ctx: &ControlContext, name: &str, op: String) -> Result<Response> {
     let state = ctx.store.snapshot();
     let id = state.resolve_repo(name)?;
@@ -419,7 +421,7 @@ async fn has_op(ctx: &ControlContext, name: &str, op: String) -> Result<Response
         .with_context(|| format!("{name} is not registered on this machine"))?;
 
     let stored = crate::spawn_blocking(move || -> Result<bool> {
-        let repo = JjRepo::discover(&path)?.open()?;
+        let repo = JjRepo::at(&path)?.open()?;
         let op = repo.parse_operation_id(&op)?;
         repo.has_operation(&op).block_on()
     })

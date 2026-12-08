@@ -90,6 +90,29 @@ async fn finds_operations_once_synced() {
     assert!(b.has_op("proj", &op).await.unwrap());
 }
 
+/// A registered repo whose storage is gone gets an error, not an answer
+/// about the jj repo containing its directory.
+#[tokio::test]
+async fn never_answers_for_a_parent_repo() {
+    let mesh = TestMesh::new();
+    let a = mesh.machine("machine-a").await;
+    let outer = mesh.jj.init_repo("outer");
+    mesh.jj.jj(&outer, &["git", "init", "inner"]);
+    let inner = outer.join("inner");
+    a.add_repo("inner", &inner).await;
+    let outer_op = head_op(&mesh, &outer);
+    let inner_op = head_op(&mesh, &inner);
+
+    assert!(a.has_op("inner", &inner_op).await.unwrap());
+    assert!(!a.has_op("inner", &outer_op).await.unwrap());
+
+    std::fs::rename(inner.join(".jj"), outer.join("moved.jj")).unwrap();
+    for op in [&outer_op, &inner_op, ROOT_OP] {
+        let gone = a.has_op("inner", op).await.unwrap_err();
+        assert!(gone.to_string().contains("inner"), "{gone}");
+    }
+}
+
 /// A server answers for its bare repos.
 #[tokio::test]
 async fn finds_operations_in_bare_repos() {
